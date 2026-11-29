@@ -102,32 +102,41 @@ function crearManejadorPremiosPrivado(opciones = {}) {
       return { atendido: false };
     }
 
-    // Reconoce el mismo mensaje de servidor aunque el premio ya
-    // haya salido de PENDIENTE_DATOS y esté DATOS_RECIBIDOS.
-    try {
-      const completada = await entrega.obtenerCapturaCompletadaPorMensaje(
-        from,
-        msg.key.id
-      );
+    // Los mensajes numéricos pueden ser códigos, Player ID o servidor.
+    // Solo ellos necesitan la consulta previa de duplicados.
+    const esMensajeNumerico = /^\d+$/.test(respuesta);
 
-      if (completada) {
+    if (esMensajeNumerico) {
+      try {
+        const completada = await entrega.obtenerCapturaCompletadaPorMensaje(
+          from,
+          msg.key.id
+        );
+
+        if (completada) {
+          return {
+            atendido: true,
+            motivo: "mensaje_duplicado",
+            premioId: completada.id
+          };
+        }
+      } catch (error) {
+        console.error(
+          "TitansB | No se pudo verificar el mensaje duplicado:",
+          error.message
+        );
+
+        await responder(
+          sock,
+          from,
+          "No pude verificar de forma segura si tu mensaje ya fue procesado. No lo envíes nuevamente; la administración deberá revisar el estado."
+        );
+
         return {
           atendido: true,
-          motivo: "mensaje_duplicado",
-          premioId: completada.id
+          motivo: "error_consulta_duplicado"
         };
       }
-    } catch (error) {
-      await responder(
-        sock,
-        from,
-        "No pude verificar de forma segura si tu mensaje ya fue procesado. No lo envíes nuevamente; la administración deberá revisar el estado."
-      );
-
-      return {
-        atendido: true,
-        motivo: "error_consulta_duplicado"
-      };
     }
 
     let captura;
@@ -135,6 +144,21 @@ function crearManejadorPremiosPrivado(opciones = {}) {
     try {
       captura = await buscarCapturaActiva(from);
     } catch (error) {
+      console.error(
+        "TitansB | No se pudo consultar la captura privada:",
+        error.message
+      );
+
+      // Una conversación normal no debe quedar bloqueada por
+      // una indisponibilidad del registro de premios.
+      // Los mensajes numéricos permanecen protegidos.
+      if (!esMensajeNumerico) {
+        return {
+          atendido: false,
+          motivo: "consulta_captura_no_disponible"
+        };
+      }
+
       await responder(
         sock,
         from,
