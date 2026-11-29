@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "dominio": "mobile_legends",
+  "estado": "catalogo_de_fuentes",
+  "politica": "Solo se incorporan hechos después de revisar la publicación oficial correspondiente. El catálogo de fuentes no constituye por sí mismo evidencia de una regla del juego.",
+  "fuentes": [
+    {
+      "id": "mlbb-portal-oficial",
+      "tipo": "portal",
+      "url": "https://www.mobilelegends.com/",
+      "estado": "autorizada"
+    },
+    {
+      "id": "mlbb-notas-parche",
+      "tipo": "notas_de_parche",
+      "url": "https://www.mobilelegends.com/news/patch-notes",
+      "estado": "autorizada"
+    },
+    {
+      "id": "mlbb-noticias",
+      "tipo": "anuncios_y_guias",
+      "url": "https://www.mobilelegends.com/news/",
+      "estado": "autorizada"
+    }
+  ]
+}

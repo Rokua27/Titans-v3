@@ -1,6 +1,16 @@
+const path = require("node:path");
+const directorioDatosTitans = process.env.TITANS_DATA_DIR?.trim()
+    ? path.resolve(process.env.TITANS_DATA_DIR.trim())
+    : path.join(process.cwd(), "database");
 const monitor = require("../utils/monitor");
 const { procesarMensaje } = require("../utils/comunidadBot/motor");
-const { obtenerComando } = require("../utils/commandHandler");
+const {
+    obtenerServicioIACompartida
+} = require("../utils/titansb/motor");
+const {
+    obtenerComando,
+    obtenerTodosLosComandos
+} = require("../utils/commandHandler");
 const ejecutarFiltroModeracion = require("../utils/filtroModeracion");
 const { obtenerRol } = require("../utils/roles");
 const { tienePermiso, tienePermisoEquipo } = require("../utils/permisos");
@@ -17,11 +27,157 @@ const { manejarEdicionPrivada } = require("../community/profile-edit-handler");
 const { entregaPremios, procesarColaEntregasPremios } = require("../utils/economiaCompartida");
 const { crearManejadorPremiosPrivado } = require("../community/handler-premios-privado.cjs");
 
+const {
+    crearAlmacenAtencionPrivada
+} = require("../community/almacen-atencion-privada.cjs");
+
+const {
+    crearConsultorConocimientoOficial
+} = require("../community/consultor-conocimiento-oficial.cjs");
+
+const {
+    crearConsultorComandosPublicos
+} = require("../community/consultor-comandos-publicos.cjs");
+
+const {
+    crearConsultorConocimientoLocalPrivado
+} = require("../community/consultor-conocimiento-local-privado.cjs");
+
+const {
+    crearServicioAtencionPrivada
+} = require("../community/servicio-atencion-privada.cjs");
+
+const databaseAtencionPrivada = require("../utils/database");
+
 const manejarPremiosPrivado = crearManejadorPremiosPrivado({
     entrega: entregaPremios,
     esIdentidadAdmitida,
     procesarCola: procesarColaEntregasPremios
 });
+
+// ============================================================
+// 🔐 ATENCIÓN PRIVADA TITANSB
+// ============================================================
+// Se habilita únicamente con una clave de cifrado válida.
+// No se configura proveedor IA ni se realizan llamadas externas.
+
+function crearServicioAtencionPrivadaSeguro() {
+    const secreto = process.env.TITANS_PRIVATE_DATA_KEY;
+
+    if (
+        typeof secreto !== "string" ||
+        !/^[a-fA-F0-9]{64}$/.test(secreto)
+    ) {
+        return null;
+    }
+
+    try {
+        const almacen = crearAlmacenAtencionPrivada({
+            baseDir: path.join(directorioDatosTitans, "atencion_privada"),
+            obtenerSecreto: () => secreto
+        });
+
+        const consultor = crearConsultorConocimientoOficial({
+            database: databaseAtencionPrivada
+        });
+
+        const consultorComandos = crearConsultorComandosPublicos({
+            obtenerTodosLosComandos
+        });
+
+        const consultorLocal = crearConsultorConocimientoLocalPrivado();
+
+        // Orden de consulta:
+        // 1. Comandos públicos registrados.
+        // 2. Conocimiento oficial de torneos y comunidad.
+        // 3. Conocimiento local aprobado de Titans.
+        const consultarConocimiento = async pregunta => {
+            const resultadoComandos = await consultorComandos.consultar(pregunta);
+
+            if (resultadoComandos?.oficial === true) {
+                return resultadoComandos;
+            }
+
+            const resultadoOficial = await consultor.consultar(pregunta);
+
+            if (resultadoOficial?.oficial === true) {
+                return resultadoOficial;
+            }
+
+            // Una detección temática oficial sin respuesta significa
+            // silencio. No se permite que otra fuente suplante esa respuesta.
+            if (
+                Array.isArray(resultadoOficial?.temasDetectados) &&
+                resultadoOficial.temasDetectados.length > 0
+            ) {
+                return resultadoOficial;
+            }
+
+            return consultorLocal.consultar(pregunta);
+        };
+
+        const verificarConocimiento = async candidato => {
+            const evidencias = candidato?.evidencias;
+
+            if (!Array.isArray(evidencias) || evidencias.length === 0) {
+                return false;
+            }
+
+            const fuentes = new Set(evidencias.map(e => e?.fuente));
+
+            // Una respuesta debe proceder de una sola fuente verificable.
+            if (fuentes.size !== 1) {
+                return false;
+            }
+
+            const fuente = evidencias[0]?.fuente;
+
+            if (fuente === "registro_comandos_publicos") {
+                return consultorComandos.verificarEvidencias(candidato);
+            }
+
+            if (fuente === "conocimiento_titans_aprobado") {
+                return consultorLocal.verificarEvidencias(candidato);
+            }
+
+            return consultor.verificarEvidencias(candidato);
+        };
+
+        return crearServicioAtencionPrivada({
+            almacen,
+            consultarConocimientoOficial: consultarConocimiento,
+            verificarRespuestaOficial: verificarConocimiento,
+            proveedorIACompartida: async ({
+                pregunta,
+                identidad,
+                historial,
+                memorias,
+                reglas
+            }) => obtenerServicioIACompartida().consultar({
+                canal: "privado",
+                identidad,
+                mensaje: pregunta,
+                contexto: {
+                    historial,
+                    memorias,
+                    reglas
+                }
+            }),
+            autorizarUsoIA: async ({ identidad }) =>
+                esIdentidadAdmitida(identidad)
+        });
+    } catch (error) {
+        console.error(
+            "⚠️ TitansB | Atención privada desactivada por configuración inválida:",
+            error?.code || error?.name || "ERROR_INTERNO"
+        );
+
+        return null;
+    }
+}
+
+const servicioAtencionPrivada =
+    crearServicioAtencionPrivadaSeguro();
 
 async function procesarMensajesEnLote(mensajes, procesar) {
   for (const mensaje of mensajes) {
@@ -42,6 +198,15 @@ async function manejarMensajes(sock, message) {
       messages: [msg]
     });
   });
+}
+
+function debeBloquearComandoPrivado(from, texto) {
+    return (
+        typeof from === "string" &&
+        !from.endsWith("@g.us") &&
+        typeof texto === "string" &&
+        texto.startsWith("!")
+    );
 }
 
 async function manejarMensajeIndividual(sock, message) {
@@ -115,6 +280,8 @@ async function manejarMensajeIndividual(sock, message) {
 const mensajeBloqueado = await ejecutarFiltroModeracion(sock, msg);
 
 if (mensajeBloqueado) return;
+
+
 
   // ======================================
   const identidadParticipanteXP = [
@@ -295,6 +462,63 @@ if (
         );
         return;
     }
+}
+
+// Los comandos generales solo se ejecutan desde grupos.
+// Las respuestas privadas siguen llegando a sus manejadores
+// cuando no utilizan el prefijo de comandos.
+if (debeBloquearComandoPrivado(from, texto)) {
+    console.log("TitansB | Comando privado bloqueado por contexto.");
+    return;
+}
+
+// ============================================================
+// 🧠 ATENCIÓN PRIVADA
+// ============================================================
+
+if (
+    typeof from === "string" &&
+    !from.endsWith("@g.us") &&
+    texto &&
+    !texto.startsWith("!") &&
+    esIdentidadAdmitida(from) &&
+    servicioAtencionPrivada
+) {
+    try {
+        const resultado = await servicioAtencionPrivada.atender({
+            identidad: from,
+            mensaje: texto
+        });
+
+        if (
+            resultado?.atendido === true &&
+            typeof resultado.respuesta === "string" &&
+            resultado.respuesta.trim()
+        ) {
+            await sock.sendMessage(from, {
+                text: resultado.respuesta
+            });
+        }
+
+        // También se detiene cuando el resultado es silencio.
+        return;
+    } catch (error) {
+        console.error(
+            "⚠️ TitansB | Atención privada no completada:",
+            error?.code || error?.name || "ERROR_INTERNO"
+        );
+
+        return;
+    }
+}
+
+// ============================================================
+ // 🔒 AISLAMIENTO FINAL DE MENSAJES PRIVADOS
+ // Los manejadores privados ya tuvieron oportunidad de atenderlos.
+ // Ningún mensaje privado debe continuar hacia el motor comunitario.
+ // ============================================================
+if (typeof from === "string" && !from.endsWith("@g.us")) {
+    return;
 }
 
 // ======================================

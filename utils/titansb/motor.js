@@ -1,6 +1,9 @@
 require("dotenv").config();
+const path = require("node:path");
+const directorioDatosTitans = process.env.TITANS_DATA_DIR?.trim()
+    ? path.resolve(process.env.TITANS_DATA_DIR.trim())
+    : path.join(process.cwd(), "database");
 
-const { GoogleGenAI } = require("@google/genai");
 const { buscarWeb } = require("./buscador");
 const { buscarMemorias } = require("./memoria");
 const contexto = require("./contexto");
@@ -29,11 +32,48 @@ const {
     obtenerConocimientoTorneo
 } = require("./conocimiento");
 
-const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY
-});
+/*
+ * FASE 2 — INTEGRACIÓN IA GRUPAL COMPARTIDA
+ * OpenAI principal. Gemini como respaldo técnico.
+ * Inicialización diferida para no alterar el arranque del bot.
+ */
+let servicioIACompartida = null;
 
-const MODELO = "gemini-3.6-flash";
+function obtenerServicioIACompartida() {
+    if (!servicioIACompartida) {
+        const {
+            crearServicioIACompartida
+        } = require("../../community/servicio-ia-compartido.cjs");
+
+        servicioIACompartida = crearServicioIACompartida({
+            baseDir: path.join(directorioDatosTitans, "limites_ia_compartida"),
+            presupuestoBaseDir: path.join(directorioDatosTitans, "presupuesto_ia_privada"),
+            modelos: {
+                openai: "gpt-6-luna",
+                gemini: "gemini-3.8-flash"
+            },
+            tarifas: {
+                openai: {
+                    entradaUsdPorMillon: 0.10,
+                    salidaUsdPorMillon: 0.50,
+                    version: "gpt-6-luna-standard-2026-11"
+                },
+                gemini: {
+                    entradaUsdPorMillon: 1.50,
+                    salidaUsdPorMillon: 7.50,
+                    version: "gemini-3.8-flash-standard-2027"
+                }
+            },
+            reservasMaximasUsd: {
+                openai: 0.0025,
+                gemini: 0.04
+            }
+        });
+    }
+
+    return servicioIACompartida;
+}
+
 
 function construirContextoEntidad(entidad) {
 
@@ -4733,17 +4773,12 @@ let contextoLiga = "";
           };
       }
 
-        // 📴 MODO LOCAL: no continuar hacia búsqueda web ni Gemini.
+        // 📴 MODO LOCAL: no continuar hacia búsqueda web ni IA.
     // Las respuestas locales y los fallbacks oficiales anteriores
     // siguen activos. Si no resolvieron la pregunta, guardar silencio.
-    console.log("🤖 TitansB | sin respuesta local; se mantiene silencio.");
-    return {
-        texto: "",
-        fuente: "sin_respuesta_local",
-        entidad: entidadParaPersonalidad?.nombre || entidadReferente?.nombre || null,
-        busco: false,
-        fuentes: []
-    };
+// Sin respuesta local: se permite continuar hacia la IA compartida.
+
+    // Los fallbacks locales ya fueron comprobados. Continuar hacia la IA compartida si no resolvieron la consulta.
 
     // 🌐 BÚSQUEDA WEB
         // ============================================================
@@ -5189,149 +5224,218 @@ let contextoLiga = "";
       // ============================================================
 
       let textoRespuesta = "";
-      let fuenteRespuesta = "gemini";
+      let fuenteRespuesta = "openai";
 
       try {
 
-          const respuesta =
-              await ai.models.generateContent({
-                  model: MODELO,
-                  contents: instrucciones
+          if (
+              !grupo ||
+              typeof grupo !== "string" ||
+              !autorId ||
+              typeof autorId !== "string"
+          ) {
+              const errorIdentidad = new Error(
+                  "No existe una identidad válida de grupo y autor."
+              );
+              errorIdentidad.codigo = "IDENTIDAD_GRUPO_INVALIDA";
+              throw errorIdentidad;
+          }
+
+          const bytesEntrada = Buffer.byteLength(
+              JSON.stringify({
+                  canal: "grupo",
+                  identidad: autorId,
+                  grupoId: grupo,
+                  mensaje: instrucciones,
+                  contexto: null
+              }),
+              "utf8"
+          );
+
+          if (
+              instrucciones.length > 20_000 ||
+              bytesEntrada > 20_000
+          ) {
+              const errorEntrada = new Error(
+                  "La entrada supera el límite preventivo de 20.000 bytes UTF-8."
+              );
+              errorEntrada.codigo = "ENTRADA_DEMASIADO_GRANDE";
+              throw errorEntrada;
+          }
+
+          const resultadoIA =
+              await obtenerServicioIACompartida().consultar({
+                  canal: "grupo",
+                  identidad: autorId,
+                  grupoId: grupo,
+                  mensaje: instrucciones
               });
 
-          textoRespuesta =
-              respuesta.text?.trim() ||
-              "No pude generar una respuesta.";
+          textoRespuesta = resultadoIA.texto;
+          fuenteRespuesta = resultadoIA.proveedor;
 
       } catch (error) {
 
-          const estado =
-              error?.status ||
-              error?.code ||
-              error?.error?.code;
+          const codigoError =
+              error?.codigo ||
+              error?.cause?.codigo ||
+              "ERROR_IA_COMPARTIDA";
 
-          const mensaje =
-              error?.message ||
-              "";
+          console.warn(
+              "⚠️ TitansB | IA compartida no disponible | " +
+              "codigo=" + codigoError
+          );
 
-          // ========================================================
-          // 🚦 CUOTA GEMINI
-          // ========================================================
+          // Solo reconocer cuota cuando el error original lo confirma.
+          // Se recorren envoltorios y causas sin confundir otros fallos.
+          const erroresAnidados = [];
+          const pendientes = [error];
+          const visitados = new Set();
 
-          if (
-              estado === 429 ||
-              mensaje.includes("RESOURCE_EXHAUSTED") ||
-              mensaje.includes("quota")
-          ) {
+          while (pendientes.length) {
+              const actual = pendientes.shift();
 
-              console.warn(
-                  "⚠️ TitansB | Cuota Gemini agotada."
+              if (
+                  !actual ||
+                  typeof actual !== "object" ||
+                  visitados.has(actual)
+              ) {
+                  continue;
+              }
+
+              visitados.add(actual);
+              erroresAnidados.push(actual);
+
+              if (actual.cause) pendientes.push(actual.cause);
+              if (actual.causa) pendientes.push(actual.causa);
+          }
+
+          const consumoBloqueado = erroresAnidados.some(actual => {
+              const codigo = String(
+                  actual.code ?? actual.codigo ?? ""
+              ).toUpperCase();
+
+              return (
+                  actual.fallbackNoPermitido === true ||
+                  codigo.includes("CONSUMO_OPENAI_INCIERTO")
               );
+          });
 
-              // ====================================================
-              // 🛡️ FALLBACK LOCAL — DATOS OFICIALES
-              // ====================================================
+          const consumoCeroConfirmado = erroresAnidados.some(
+              actual => actual.consumoConfirmadoCero === true
+          );
 
-                const entidadFallback =
-                    entidadDetectada?.entidad
-                        ? {
-                            ...entidadDetectada.entidad,
-                            tipo:
-                                entidadDetectada.entidad.tipo ||
-                                entidadDetectada.tipo ||
-                                null
-                        }
-                        : (
-                            entidadReferenciaActiva ||
-                            entidadReferente ||
-                            null
-                        );
-
-                const fallback =
-                    generarFallbackOficial(
-                        pregunta,
-                        entidadFallback
-                    );
-
-              if (fallback) {
-
-                  console.log(
-                      "🛡️ TitansB | Fallback oficial activado."
+          const errorCuota =
+              !consumoBloqueado &&
+              consumoCeroConfirmado &&
+              erroresAnidados.some(actual => {
+                  const estado = Number(
+                      actual.status ??
+                      actual.statusCode ??
+                      actual.response?.status
                   );
 
-                  textoRespuesta = fallback;
-                  fuenteRespuesta = "fallback_oficial";
+                  const codigo = String(
+                      actual.code ?? actual.codigo ?? ""
+                  ).toUpperCase();
 
-                } else {
+                  const mensaje = String(actual.message ?? "");
 
-                    // ====================================================
-                    // ⚠️ FALLBACK — ENTIDAD DESCONOCIDA
-                    // ====================================================
+                  return (
+                      estado === 429 ||
+                      codigo.includes("RESOURCE_EXHAUSTED") ||
+                      /RESOURCE_EXHAUSTED|quota/i.test(mensaje)
+                  );
+              });
 
-                    let fallbackDesconocida = null;
-                    let entidadOficialDetectada = null;
+          let fallback = null;
 
-                    try {
+          // El fallback oficial conserva la condición original de cuota.
+          if (errorCuota) {
 
-                        entidadOficialDetectada =
-                            detectarEntidadLiga(pregunta, autorId);
+              const entidadFallback =
+                  entidadDetectada?.entidad
+                      ? {
+                          ...entidadDetectada.entidad,
+                          tipo:
+                              entidadDetectada.entidad.tipo ||
+                              entidadDetectada.tipo ||
+                              null
+                      }
+                      : (
+                          entidadReferenciaActiva ||
+                          entidadReferente ||
+                          null
+                      );
 
-                    } catch (error) {
+              fallback = generarFallbackOficial(
+                  pregunta,
+                  entidadFallback
+              );
+          }
 
-                        console.error(
-                            "⚠️ TitansB | Error verificando entidad oficial:",
-                            error.message
-                        );
+          if (fallback) {
 
-                        entidadOficialDetectada = null;
-                    }
+              console.log(
+                  "🛡️ TitansB | Fallback oficial por cuota."
+              );
 
-                    // Solo buscar una entidad desconocida cuando
-                    // la pregunta NO contiene una entidad oficial.
-                    if (!entidadOficialDetectada) {
+              textoRespuesta = fallback;
+              fuenteRespuesta = "fallback_oficial";
 
-                        fallbackDesconocida =
-                            generarFallbackEntidadDesconocida(
-                                pregunta
-                            );
-                    }
+          } else if (errorCuota) {
 
-                    if (fallbackDesconocida) {
+              let entidadOficialDetectada = null;
 
-                        console.log(
-                            "⚠️ TitansB | Entidad no registrada detectada | " +
-                            `nombre=${fallbackDesconocida.nombre}`
-                        );
+              try {
+                  entidadOficialDetectada =
+                      detectarEntidadLiga(pregunta, autorId);
+              } catch (errorDeteccion) {
+                  console.error(
+                      "⚠️ TitansB | Error verificando entidad oficial:",
+                      errorDeteccion.message
+                  );
+              }
 
-                        textoRespuesta =
-                            fallbackDesconocida.texto;
-                        fuenteRespuesta = "entidad_desconocida";
+              const fallbackDesconocida =
+                  !entidadOficialDetectada
+                      ? generarFallbackEntidadDesconocida(pregunta)
+                      : null;
 
-                    } else {
+              if (fallbackDesconocida) {
 
-                        fuenteRespuesta = "cuota_gemini";
-                    textoRespuesta =
-                        "⚠️ TitansB está temporalmente sin cuota disponible para generar respuestas. " +
-                        "El contexto y los datos de la conversación siguen intactos. " +
-                        "Inténtalo nuevamente en unos segundos.";                    }
-                }
+                  console.log(
+                      "⚠️ TitansB | Entidad no registrada detectada | " +
+                      "nombre=" + fallbackDesconocida.nombre
+                  );
+
+                  textoRespuesta = fallbackDesconocida.texto;
+                  fuenteRespuesta = "entidad_desconocida";
+
+              } else {
+
+                  textoRespuesta =
+                      "⚠️ TitansB está temporalmente sin cuota disponible para generar respuestas. " +
+                      "El contexto y los datos de la conversación siguen intactos. " +
+                      "Inténtalo nuevamente en unos segundos.";
+
+                  fuenteRespuesta = "cuota_openai";
+              }
 
           } else {
 
-              console.error(
-                  "⚠️ TitansB | Error de Gemini:",
-                  mensaje
-              );
-
-              fuenteRespuesta = "error_gemini";
+              // Errores de presupuesto, límites, identidad, tamaño,
+              // conexión o contabilidad nunca declaran entidades desconocidas.
               textoRespuesta =
-                  "⚠️ TitansB no pudo generar la respuesta en este momento. " +
-                  "El contexto de la conversación se conserva.";
+                  "⚠️ TitansB no pudo generar una respuesta en este momento. " +
+                  "El contexto y los datos de la conversación se conservan. " +
+                  "Inténtalo nuevamente más tarde.";
+
+              fuenteRespuesta = "error_ia_compartida";
           }
       }
 
-      // ============================================================
-      // 💬 GUARDAR CONTEXTO CONVERSACIONAL
+
       // ============================================================
 
       if (grupo) {
@@ -5657,14 +5761,16 @@ CONTENIDO:
 
     try {
 
-        const respuesta =
-            await ai.models.generateContent({
-                model: MODELO,
-                contents: instruccionesComunicado
+        const resultadoIA =
+            await obtenerServicioIACompartida().consultar({
+                canal: "grupo",
+                identidad: autor?.autorId,
+                grupoId: autor?.grupoId,
+                mensaje: instruccionesComunicado
             });
 
         const texto =
-            respuesta.text?.trim() || "";
+            resultadoIA.texto?.trim() || "";
 
         if (!texto) {
             return {
@@ -5730,9 +5836,9 @@ CONTENIDO:
             error.message
         );
 
-        // 🛡️ B5.5.1 — Fallback local inteligente.
-        // Si Gemini no está disponible, utilizamos el generador
-        // determinista sin inventar información.
+        // 🛡️ Fallback local determinista.
+        // Si la IA compartida no está disponible, conservamos
+        // la alternativa local sin inventar información.
         const fallbackLocal =
             generarFallbackComunicadoLocal(
                 solicitud,
@@ -5759,7 +5865,7 @@ CONTENIDO:
             titulo: "",
             contenido: "",
             texto: "",
-            motivo: "error_gemini"
+            motivo: "error_ia_compartida"
         };
     }
 }
@@ -5772,5 +5878,6 @@ module.exports = {
     generarRespuestaPersonalidadLocal,
     necesitaBusqueda,
     construirContextoEntidad,
-    obtenerRespuestaProximoPartido
+    obtenerRespuestaProximoPartido,
+    obtenerServicioIACompartida
 };

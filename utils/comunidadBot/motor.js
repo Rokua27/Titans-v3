@@ -2170,6 +2170,7 @@ if (interpretacion.accion === "comunicacion_programacion") {
                         instruccion,
                         {
                             autorId: sender,
+                            grupoId: from,
                             autorNombre,
                             modo,
                             menciones: interpretacion.datos?.menciones || []
@@ -2322,6 +2323,7 @@ if (interpretacion.accion === "comunicacion_programacion") {
                         instruccion,
                         {
                             autorId: sender,
+                            grupoId: from,
                             autorNombre,
                             menciones: interpretacion.datos?.menciones || []
                         }

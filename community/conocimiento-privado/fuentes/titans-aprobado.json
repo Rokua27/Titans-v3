@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "dominio": "titans",
+  "estado": "aprobado",
+  "documentos": [
+    {
+      "id": "titans-progresion-xp",
+      "categoria": "progresion",
+      "titulo": "Experiencia y niveles",
+      "contenido": "Cada mensaje válido concede 5 XP. Existe un intervalo mínimo de 60 segundos entre recompensas por miembro. El máximo diario por mensajes es 100 XP por miembro. El límite se reinicia a medianoche de Colombia, zona America/Bogota. La experiencia necesaria para subir de nivel es el nivel actual multiplicado por 100. Cada subida de nivel concede 50 monedas.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-recompensa-diaria",
+      "categoria": "progresion",
+      "titulo": "Recompensa diaria",
+      "contenido": "El comando !daily concede 300 monedas y 25 XP base. Se puede reclamar una vez cada 24 horas. El bono de racha es: días 1 a 3, cero monedas adicionales; días 4 a 6, 25 monedas adicionales; días 7 a 13, 50 monedas adicionales; desde el día 14, 75 monedas adicionales.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-precios-cajas",
+      "categoria": "economia",
+      "titulo": "Precios de cajas",
+      "contenido": "Los precios aprobados son: caja común, 1500 monedas; rara, 3500; épica, 7500; legendaria, 15000; especial, 30000.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-limites-cajas",
+      "categoria": "economia",
+      "titulo": "Límites de cajas",
+      "contenido": "Cada miembro puede comprar hasta 3 cajas al día y abrir hasta 3 cajas al día. Son límites independientes y ambos se reinician a las 00:00, hora de Colombia. El depósito admite hasta 5 cajas pendientes por miembro. Cada caja depositada tiene un plazo de reclamación de 72 horas. El almacenamiento admite 10 unidades por miembro de cada rareza.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-misiones",
+      "categoria": "misiones",
+      "titulo": "Misiones diarias y semanales",
+      "contenido": "Las misiones no se acumulan. La misión diaria concede una caja común y entre 125 y 175 monedas. La misión semanal concede una caja rara y entre 500 y 700 monedas; tiene tres objetivos obligatorios.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-ventas-materiales",
+      "categoria": "economia",
+      "titulo": "Venta de materiales",
+      "contenido": "Los precios de venta aprobados son: común, entre 100 y 200 monedas; rara, entre 300 y 500; épica, entre 700 y 1200; legendaria, entre 1500 y 2500. Los límites de venta son: común, hasta 10 al día; rara, hasta 6 al día; épica, hasta 4 al día; legendaria, hasta 2 por semana.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-fabricacion",
+      "categoria": "economia",
+      "titulo": "Costes de fabricación",
+      "contenido": "Los costes aprobados de fabricación son: básica, 100 monedas; avanzada, 400 monedas; legendaria, 1000 monedas.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-expansion-inventario",
+      "categoria": "economia",
+      "titulo": "Ampliación de inventario",
+      "contenido": "Los precios aprobados de expansión son: de 100 a 150 espacios, 5000 monedas; de 150 a 200 espacios, 10000 monedas; de 200 a 300 espacios, 20000 monedas.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-protecciones-economia",
+      "categoria": "seguridad",
+      "titulo": "Protecciones económicas",
+      "contenido": "El saldo nunca puede ser negativo. Cada operación debe tener un identificador único. Las monedas solo se descuentan después de confirmar la operación. Las escrituras de usuarios deben ser atómicas y contar con recuperación desde respaldos válidos.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-raid-horarios",
+      "categoria": "raid",
+      "titulo": "Horarios y duración de Raid Global",
+      "contenido": "Las apariciones programadas de Raid son a las 12:00 del mediodía, hora de Colombia. Si un jefe continúa activo cuando llega la siguiente aparición programada, esa invocación se omite y no se acumula. Los tiempos máximos son: fácil, 12 horas; intermedio, 24 horas; difícil, 36 horas; legendario, 48 horas. El cronómetro comienza cuando Titans anuncia al jefe.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-raid-progreso",
+      "categoria": "raid",
+      "titulo": "Progreso y umbral de Raid",
+      "contenido": "Los hitos de progreso son: fácil, 60%; intermedio, 75%; difícil, 90%; legendario, 100%. El umbral individual mínimo para participar en el ranking es el 10% de la vida máxima del jefe, medido mediante daño efectivo.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-raid-ataques",
+      "categoria": "raid",
+      "titulo": "Protección de ataques de Raid",
+      "contenido": "Cada jugador tiene un enfriamiento de 10 segundos entre ataques. Los ataques usan identificador único, protección de idempotencia y procesamiento mediante cola transaccional. El estado debe recuperarse exactamente después de desconexiones o reinicios.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-raid-cierre",
+      "categoria": "raid",
+      "titulo": "Cierre de jefes Raid",
+      "contenido": "Si se agota el tiempo, el jefe termina como ESCAPED. Las recompensas y los anuncios de ESCAPED y DERROTADO se procesan mediante colas persistentes para evitar duplicados. Cuando comienza una nueva temporada oficial de Mobile Legends, cualquier jefe activo se cancela y se cierra.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-premios-entrega",
+      "categoria": "premios",
+      "titulo": "Entrega de premios reales",
+      "contenido": "Titans solicita en privado el ID de jugador y el servidor del ganador. Después envía los datos al grupo interno de entregas. Un administrador realiza la entrega y la confirma. Solo después de esa confirmación Titans notifica al ganador en privado y publica el anuncio. El ID y servidor del jugador nunca se publican en grupos públicos. Se utiliza un código de verificación único para vincular de forma segura la conversación privada con la entrega.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    },
+    {
+      "id": "titans-temporadas",
+      "categoria": "temporadas",
+      "titulo": "Conservación al cerrar temporada",
+      "contenido": "Al cerrar una temporada se conservan el nivel, las monedas y los logros permanentes de cada miembro. El ranking competitivo de temporada se reinicia. Las fechas oficiales de temporada deben corresponder a las fechas publicadas por Mobile Legends.",
+      "fuente": "reglas_aprobadas_titans",
+      "version": 1
+    }
+  ]
+}

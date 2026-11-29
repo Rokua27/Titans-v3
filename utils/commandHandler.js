@@ -55,6 +55,11 @@ function cargarCarpeta(carpeta) {
 
             }
 
+// Distinguir permisos declarados de los valores predeterminados.
+comando.permisosDeclarados =
+    Object.prototype.hasOwnProperty.call(comando, "permisos") &&
+    Array.isArray(comando.permisos);
+
 comando.categoria ??= "otros";
 comando.descripcion ??= "Sin descripción.";
 comando.permisos ??= ["usuario"];
@@ -135,6 +140,8 @@ function obtenerTodosLosComandos() {
             descripcion: comando.descripcion || "Sin descripción.",
 
             permisos: comando.permisos || ["usuario"],
+
+            permisosDeclarados: comando.permisosDeclarados === true,
 
             uso: comando.uso || `!${comando.nombre}`
 
