@@ -345,8 +345,17 @@ function crearServicioAtencionPrivada(opciones = {}) {
     }
 
     try {
-      return (await autorizarUsoIA(contexto)) === true;
-    } catch {
+      const autorizada = (await autorizarUsoIA(contexto)) === true;
+      console.info(
+        "TitansB | Atención privada | Autorización IA:",
+        autorizada ? "ACEPTADA" : "RECHAZADA"
+      );
+      return autorizada;
+    } catch (error) {
+      console.error(
+        "TitansB | Atención privada | Error de autorización:",
+        error?.code || error?.name || "ERROR_INTERNO"
+      );
       return false;
     }
   }
@@ -455,7 +464,11 @@ function crearServicioAtencionPrivada(opciones = {}) {
           ...contextoProveedor,
           identidad
         });
-      } catch {
+      } catch (error) {
+        console.error(
+          "TitansB | Atención privada | Error del proveedor compartido:",
+          error?.code || error?.name || "ERROR_INTERNO"
+        );
         return null;
       }
 
@@ -476,8 +489,17 @@ function crearServicioAtencionPrivada(opciones = {}) {
           )
         )
       ) {
+        console.error(
+          "TitansB | Atención privada | Respuesta del proveedor inválida."
+        );
         return null;
       }
+
+      console.info(
+        "TitansB | Atención privada | Proveedor respondió:",
+        respuestaCompartida.proveedor,
+        respuestaCompartida.modelo
+      );
 
       return {
         respuesta: respuestaCompartida.texto.trim(),
@@ -548,6 +570,12 @@ function crearServicioAtencionPrivada(opciones = {}) {
 
     // 2. La IA solo se considera con autorización explícita y
     // únicamente cuando la consulta oficial no ha activado un bloqueo.
+    if (consultaOficial?.bloquearIA) {
+      console.info(
+        "TitansB | Atención privada | Consulta bloqueada por conocimiento oficial."
+      );
+    }
+
     if (!consultaOficial?.bloquearIA && !seleccionada) {
       const autorizada = await puedeUsarIA({
         identidad,
@@ -583,6 +611,12 @@ function crearServicioAtencionPrivada(opciones = {}) {
         "Falló el registro de la interacción privada."
       );
     }
+
+    console.info(
+      "TitansB | Atención privada | Resultado:",
+      seleccionada ? "RESPUESTA_FUNDAMENTADA" : "SIN_INFORMACION_FIABLE",
+      seleccionada?.fuente || "SIN_FUENTE"
+    );
 
     return {
       atendido: Boolean(seleccionada),

@@ -68,6 +68,9 @@ function crearServicioAtencionPrivadaSeguro() {
         typeof secreto !== "string" ||
         !/^[a-fA-F0-9]{64}$/.test(secreto)
     ) {
+        console.error(
+            "TitansB | Atención privada desactivada: clave de cifrado ausente o inválida."
+        );
         return null;
     }
 
@@ -178,6 +181,11 @@ function crearServicioAtencionPrivadaSeguro() {
 
 const servicioAtencionPrivada =
     crearServicioAtencionPrivadaSeguro();
+
+console.info(
+    "TitansB | Atención privada:",
+    servicioAtencionPrivada ? "INICIALIZADA" : "DESACTIVADA"
+);
 
 async function procesarMensajesEnLote(mensajes, procesar) {
   for (const mensaje of mensajes) {
@@ -482,6 +490,19 @@ if (
     texto &&
     !texto.startsWith("!") &&
     esIdentidadAdmitida(from) &&
+    !servicioAtencionPrivada
+) {
+    console.error(
+        "TitansB | Atención privada | Mensaje recibido, pero el servicio está desactivado."
+    );
+}
+
+if (
+    typeof from === "string" &&
+    !from.endsWith("@g.us") &&
+    texto &&
+    !texto.startsWith("!") &&
+    esIdentidadAdmitida(from) &&
     servicioAtencionPrivada
 ) {
     try {
@@ -498,6 +519,14 @@ if (
             await sock.sendMessage(from, {
                 text: resultado.respuesta
             });
+            console.info(
+                "TitansB | Atención privada | Respuesta enviada."
+            );
+        } else {
+            console.info(
+                "TitansB | Atención privada | Sin respuesta:",
+                resultado?.motivo || "RESULTADO_INVALIDO"
+            );
         }
 
         // También se detiene cuando el resultado es silencio.
