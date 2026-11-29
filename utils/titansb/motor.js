@@ -5281,10 +5281,8 @@ let contextoLiga = "";
               error?.cause?.codigo ||
               "ERROR_IA_COMPARTIDA";
 
-          console.warn(
-              "⚠️ TitansB | IA compartida no disponible | " +
-              "codigo=" + codigoError
-          );
+          // El diagnóstico detallado se registra después de recorrer
+          // la cadena de causas, sin exponer mensajes ni datos privados.
 
           // Solo reconocer cuota cuando el error original lo confirma.
           // Se recorren envoltorios y causas sin confundir otros fallos.
@@ -5309,6 +5307,38 @@ let contextoLiga = "";
               if (actual.cause) pendientes.push(actual.cause);
               if (actual.causa) pendientes.push(actual.causa);
           }
+
+          const diagnosticoErrores = erroresAnidados
+              .slice(0, 8)
+              .map((actual, indice) => {
+                  const estadoHTTP = Number(
+                      actual.status ??
+                      actual.statusCode ??
+                      actual.response?.status
+                  );
+
+                  return {
+                      nivel: indice,
+                      nombre: actual.name || null,
+                      codigo: actual.codigo || actual.code || null,
+                      estadoHTTP: Number.isFinite(estadoHTTP)
+                          ? estadoHTTP
+                          : null,
+                      proveedor: actual.proveedor || null,
+                      consumoConfirmadoCero:
+                          actual.consumoConfirmadoCero === true,
+                      fallbackNoPermitido:
+                          actual.fallbackNoPermitido === true
+                  };
+              });
+
+          console.warn(
+              "⚠️ TitansB | Diagnóstico IA compartida | " +
+              JSON.stringify({
+                  codigo: codigoError,
+                  errores: diagnosticoErrores
+              })
+          );
 
           const consumoBloqueado = erroresAnidados.some(actual => {
               const codigo = String(
