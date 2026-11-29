@@ -465,10 +465,27 @@ function crearServicioAtencionPrivada(opciones = {}) {
           identidad
         });
       } catch (error) {
+        const obtenerUbicaciones = (detalle) =>
+          typeof detalle?.stack === "string"
+            ? detalle.stack.split("\n").slice(1, 4).map((linea) => linea.trim())
+            : [];
+
+        const causa = error?.cause;
+
         console.error(
-          "TitansB | Atención privada | Error del proveedor compartido:",
-          error?.code || error?.name || "ERROR_INTERNO"
+          "TitansB | Atención privada | Diagnóstico del proveedor:",
+          JSON.stringify({
+            codigo: error?.codigo || error?.code || error?.name || "ERROR_INTERNO",
+            ubicaciones: obtenerUbicaciones(error),
+            causa: causa
+              ? {
+                  codigo: causa?.codigo || causa?.code || causa?.name || "CAUSA_INTERNA",
+                  ubicaciones: obtenerUbicaciones(causa)
+                }
+              : null
+          })
         );
+
         return null;
       }
 
