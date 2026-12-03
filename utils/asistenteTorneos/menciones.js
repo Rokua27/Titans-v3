@@ -196,17 +196,24 @@ async function validarMiembroEnGrupo(
         };
     }
 
-    const identificadores =
-        new Set(obtenerIdentificadores(jid));
+    const identidadSolicitante = String(jid).trim();
 
-    const participante =
-        (metadata?.participants || [])
-            .find(item =>
-                obtenerIdentificadores(item?.id)
-                    .some(id =>
-                        identificadores.has(id)
-                    )
-            );
+    const participantes = Array.isArray(metadata?.participants)
+        ? metadata.participants
+        : [];
+
+    const participante = participantes.find(item => {
+        const identificadoresReales = [
+            item?.id,
+            item?.jid,
+            item?.lid
+        ]
+            .filter(valor => typeof valor === "string")
+            .map(valor => valor.trim())
+            .filter(Boolean);
+
+        return identificadoresReales.includes(identidadSolicitante);
+    });
 
     if (!participante) {
         return {

@@ -336,10 +336,8 @@ function crearServicioAtencionPrivada(opciones = {}) {
     // La ruta legacy conserva su verificación obligatoria de evidencias.
     if (
       !autorizarUsoIA ||
-      (
-        !proveedorIACompartida &&
-        (!proveedorIA || !verificarEvidenciasIA)
-      )
+      (!proveedorIACompartida && !proveedorIA) ||
+      (!proveedorIACompartida && !verificarEvidenciasIA)
     ) {
       return false;
     }
@@ -465,25 +463,9 @@ function crearServicioAtencionPrivada(opciones = {}) {
           identidad
         });
       } catch (error) {
-        const obtenerUbicaciones = (detalle) =>
-          typeof detalle?.stack === "string"
-            ? detalle.stack.split("\n").slice(1, 4).map((linea) => linea.trim())
-            : [];
-
-        const causa = error?.cause;
-
         console.error(
-          "TitansB | Atención privada | Diagnóstico del proveedor:",
-          JSON.stringify({
-            codigo: error?.codigo || error?.code || error?.name || "ERROR_INTERNO",
-            ubicaciones: obtenerUbicaciones(error),
-            causa: causa
-              ? {
-                  codigo: causa?.codigo || causa?.code || causa?.name || "CAUSA_INTERNA",
-                  ubicaciones: obtenerUbicaciones(causa)
-                }
-              : null
-          })
+          "TitansB | Atención privada | Error del proveedor compartido:",
+          error?.code || error?.name || "ERROR_INTERNO"
         );
 
         return null;
@@ -509,11 +491,12 @@ function crearServicioAtencionPrivada(opciones = {}) {
         console.error(
           "TitansB | Atención privada | Respuesta del proveedor inválida."
         );
+
         return null;
       }
 
       console.info(
-        "TitansB | Atención privada | Proveedor respondió:",
+        "TitansB | Atención privada | Respuesta IA compartida aceptada:",
         respuestaCompartida.proveedor,
         respuestaCompartida.modelo
       );
@@ -524,7 +507,6 @@ function crearServicioAtencionPrivada(opciones = {}) {
         tipo: "inteligencia_artificial"
       };
     }
-
     let resultado;
 
     try {
@@ -560,7 +542,7 @@ function crearServicioAtencionPrivada(opciones = {}) {
     };
   }
 
-  async function atender({ identidad, mensaje } = {}) {
+  async function atender({ identidad, mensaje, sock } = {}) {
     if (!validarIdentidad(identidad)) {
       throw new ErrorServicioAtencionPrivada(
         "IDENTIDAD_NO_ADMITIDA",
@@ -596,7 +578,8 @@ function crearServicioAtencionPrivada(opciones = {}) {
     if (!consultaOficial?.bloquearIA && !seleccionada) {
       const autorizada = await puedeUsarIA({
         identidad,
-        pregunta
+        pregunta,
+        sock
       });
 
       if (autorizada) {
@@ -629,17 +612,25 @@ function crearServicioAtencionPrivada(opciones = {}) {
       );
     }
 
+    const motivo = !seleccionada
+      ? "SIN_INFORMACION_FIABLE"
+      : seleccionada.tipo === "conocimiento_oficial"
+        ? "RESPUESTA_OFICIAL_VERIFICADA"
+        : seleccionada.fuente === "ia_compartida"
+          ? "RESPUESTA_IA_COMPARTIDA"
+          : seleccionada.fuente === "evidencia_local_verificada"
+            ? "RESPUESTA_IA_VERIFICADA"
+            : "RESPUESTA_FUNDAMENTADA";
+
     console.info(
       "TitansB | Atención privada | Resultado:",
-      seleccionada ? "RESPUESTA_FUNDAMENTADA" : "SIN_INFORMACION_FIABLE",
+      motivo,
       seleccionada?.fuente || "SIN_FUENTE"
     );
 
     return {
       atendido: Boolean(seleccionada),
-      motivo: seleccionada
-        ? "RESPUESTA_FUNDAMENTADA"
-        : "SIN_INFORMACION_FIABLE",
+      motivo,
       respuesta,
       fuente: seleccionada?.fuente || null,
       tipo: seleccionada?.tipo || null

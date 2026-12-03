@@ -38,6 +38,157 @@ function guardarJSON(ruta, datos) {
     );
 }
 
+
+function leerPerfilesOficiales() {
+    if (!fs.existsSync(PERFILES_PATH)) {
+        throw new Error("La base oficial de perfiles no existe. No se realizó ningún cambio.");
+    }
+
+    let perfiles;
+
+    try {
+        perfiles = JSON.parse(fs.readFileSync(PERFILES_PATH, "utf8"));
+    } catch (error) {
+        throw new Error("La base oficial de perfiles no se puede leer: " + error.message);
+    }
+
+    if (!perfiles || typeof perfiles !== "object" || Array.isArray(perfiles)) {
+        throw new Error("La estructura de la base oficial de perfiles es inválida.");
+    }
+
+    return perfiles;
+}
+
+function validarIdentidadParaEscritura(usuarioId) {
+    if (
+        typeof usuarioId !== "string" ||
+        usuarioId !== usuarioId.trim() ||
+        !/^[^@\s]+@(?:lid|s\.whatsapp\.net)$/.test(usuarioId)
+    ) {
+        throw new Error("La identidad del miembro no tiene un formato admitido.");
+    }
+}
+
+function resolverPerfilExistenteSinAmbiguedad(usuarioId, perfiles) {
+    const candidatos = [...new Set(obtenerCandidatosPerfil(usuarioId))];
+
+    const encontrados = candidatos.filter(clave =>
+        Object.prototype.hasOwnProperty.call(perfiles, clave)
+    );
+
+    if (encontrados.length > 1) {
+        throw new Error(
+            "Hay varias identidades asociadas a este miembro. No se modificó ningún perfil."
+        );
+    }
+
+    if (!encontrados.length) {
+        return null;
+    }
+
+    const clave = encontrados[0];
+    const perfil = perfiles[clave];
+
+    if (
+        !perfil ||
+        typeof perfil !== "object" ||
+        Array.isArray(perfil)
+    ) {
+        throw new Error("El perfil existente tiene una estructura inválida.");
+    }
+
+    return clave;
+}
+
+function ejecutarConBloqueoPerfiles(mutacion) {
+    const rutaBloqueo = `${PERFILES_PATH}.registro-lock`;
+    let descriptor;
+    let temporal;
+
+    try {
+        descriptor = fs.openSync(rutaBloqueo, "wx", 0o600);
+    } catch (error) {
+        if (error.code === "EEXIST") {
+            throw new Error(
+                "La base de perfiles está siendo modificada por otra operación. Intenta nuevamente."
+            );
+        }
+
+        throw error;
+    }
+
+    try {
+        const perfiles = leerPerfilesOficiales();
+        const resultado = mutacion(perfiles);
+
+        temporal = `${PERFILES_PATH}.tmp-perfiles-${process.pid}-${Date.now()}`;
+
+        fs.writeFileSync(
+            temporal,
+            JSON.stringify(perfiles, null, 2),
+            {
+                encoding: "utf8",
+                flag: "wx",
+                mode: 0o600
+            }
+        );
+
+        const comprobacion = JSON.parse(
+            fs.readFileSync(temporal, "utf8")
+        );
+
+        if (
+            !comprobacion ||
+            typeof comprobacion !== "object" ||
+            Array.isArray(comprobacion)
+        ) {
+            throw new Error("La verificación del archivo temporal falló.");
+        }
+
+        fs.renameSync(temporal, PERFILES_PATH);
+        temporal = null;
+
+        return resultado;
+    } finally {
+        if (temporal && fs.existsSync(temporal)) {
+            fs.unlinkSync(temporal);
+        }
+
+        if (descriptor !== undefined) {
+            fs.closeSync(descriptor);
+        }
+
+        try {
+            fs.unlinkSync(rutaBloqueo);
+        } catch (error) {
+            if (error.code !== "ENOENT") {
+                throw error;
+            }
+        }
+    }
+}
+
+function aplicarCambiosPermitidos(perfil, cambios) {
+    const camposPermitidos = [
+        "nombre",
+        "nombreJuego",
+        "pais",
+        "rolJuego",
+        "rango"
+    ];
+
+    for (const campo of camposPermitidos) {
+        if (Object.prototype.hasOwnProperty.call(cambios, campo)) {
+            perfil[campo] =
+                campo === "rolJuego"
+                    ? normalizarRol(cambios[campo])
+                    : String(cambios[campo] ?? "").trim();
+        }
+    }
+
+    return perfil;
+}
+
 function normalizarId(id) {
     if (!id) return null;
 
@@ -325,82 +476,34 @@ function obtenerRangosDisponibles() {
 }
 
 function actualizarPerfilMiembro(usuarioId, cambios = {}) {
-    if (!usuarioId) {
-        throw new Error(
-            "usuarioId es obligatorio"
-        );
+    validarIdentidadParaEscritura(usuarioId);
+
+    const validacion = validarPerfilCompetitivo(cambios);
+
+    if (!validacion.valido) {
+        throw new Error(validacion.errores.join(" | "));
     }
 
-    const perfiles = cargarJSON(PERFILES_PATH, {});
-
-    let claveCanonica =
-        resolverClavePerfil(usuarioId, perfiles);
-
-    /*
-     * C6.7 — CREACIÓN DEL REGISTRO OFICIAL
-     *
-     * Si todavía no existe un perfil para esta identidad,
-     * la identidad normalizada se convierte en la nueva
-     * clave canónica del registro.
-     */
-    if (!claveCanonica) {
-        claveCanonica = normalizarId(usuarioId);
+    ejecutarConBloqueoPerfiles(perfiles => {
+        const claveCanonica =
+            resolverPerfilExistenteSinAmbiguedad(usuarioId, perfiles);
 
         if (!claveCanonica) {
             throw new Error(
-                "No se pudo normalizar la identidad del miembro"
+                "No existe un perfil oficial para esta identidad. Utiliza el registro de miembro."
             );
         }
-    }
 
-    let perfilCanonico =
-        perfiles[claveCanonica];
+        const perfil = perfiles[claveCanonica];
 
-    if (
-        !perfilCanonico ||
-        typeof perfilCanonico !== "object"
-    ) {
-        perfilCanonico = {
-            nombre: "",
-            nombreJuego: "",
-            pais: "",
-            rolJuego: "",
-            rango: "",
-            equipo: null
-        };
-    }
+        aplicarCambiosPermitidos(perfil, cambios);
 
-    const camposPermitidos = [
-        "nombre",
-        "nombreJuego",
-        "pais",
-        "rolJuego",
-        "rango"
-    ];
-
-    for (const campo of camposPermitidos) {
-        if (
-            Object.prototype.hasOwnProperty.call(
-                cambios,
-                campo
-            )
-        ) {
-            perfilCanonico[campo] =
-                campo === "rolJuego"
-                    ? normalizarRol(cambios[campo])
-                    : String(cambios[campo] ?? "").trim();
-        }
-    }
-
-    /*
-     * IMPORTANTE:
-     * El equipo NO se escribe aquí.
-     * Se resuelve siempre desde equipos.json.
-     */
-
-    perfiles[claveCanonica] = perfilCanonico;
-
-    guardarJSON(PERFILES_PATH, perfiles);
+        /*
+         * El equipo no se escribe aquí.
+         * Se resuelve desde equipos.json.
+         */
+        perfiles[claveCanonica] = perfil;
+    });
 
     return obtenerPerfilMiembro(usuarioId);
 }
@@ -458,9 +561,7 @@ function validarPerfilCompetitivo(cambios = {}) {
 }
 
 function registrarPerfilMiembro(usuarioId, datos = {}) {
-    if (!usuarioId) {
-        throw new Error("usuarioId es obligatorio");
-    }
+    validarIdentidadParaEscritura(usuarioId);
 
     const validacion = validarPerfilCompetitivo(datos);
 
@@ -468,13 +569,55 @@ function registrarPerfilMiembro(usuarioId, datos = {}) {
         throw new Error(validacion.errores.join(" | "));
     }
 
-    return actualizarPerfilMiembro(usuarioId, {
-        nombre: datos.nombre,
-        nombreJuego: datos.nombreJuego,
-        pais: datos.pais,
-        rolJuego: datos.rolJuego,
-        rango: datos.rango
+    ejecutarConBloqueoPerfiles(perfiles => {
+        let claveCanonica =
+            resolverPerfilExistenteSinAmbiguedad(usuarioId, perfiles);
+
+        /*
+         * El registro sí puede crear un perfil nuevo.
+         * Se conserva la regla histórica de usar @lid como
+         * clave canónica cuando no existe ningún alias previo.
+         */
+        if (!claveCanonica) {
+            const baseId = normalizarId(usuarioId);
+
+            if (!baseId) {
+                throw new Error("No se pudo normalizar la identidad del miembro.");
+            }
+
+            claveCanonica = `${baseId}@lid`;
+
+            if (Object.prototype.hasOwnProperty.call(perfiles, claveCanonica)) {
+                throw new Error("La clave canónica ya existe. No se realizó ningún cambio.");
+            }
+        }
+
+        let perfil = perfiles[claveCanonica];
+
+        if (!perfil) {
+            perfil = {
+                nombre: "",
+                nombreJuego: "",
+                pais: "",
+                rolJuego: "",
+                rango: "",
+                equipo: null
+            };
+        }
+
+        if (
+            typeof perfil !== "object" ||
+            Array.isArray(perfil)
+        ) {
+            throw new Error("El perfil existente tiene una estructura inválida.");
+        }
+
+        aplicarCambiosPermitidos(perfil, datos);
+
+        perfiles[claveCanonica] = perfil;
     });
+
+    return obtenerPerfilMiembro(usuarioId);
 }
 
 function buscarMiembrosPorRol(rol) {
@@ -515,6 +658,33 @@ function buscarMiembrosPorPais(pais) {
     );
 }
 
+function tienePerfilIdentidadExacta(usuarioId) {
+    if (
+        typeof usuarioId !== "string" ||
+        usuarioId !== usuarioId.trim() ||
+        !/^[^@\s]+@(?:lid|s\.whatsapp\.net)$/.test(usuarioId)
+    ) {
+        return false;
+    }
+
+    const perfiles = cargarJSON(PERFILES_PATH, {});
+    if (
+        !perfiles ||
+        typeof perfiles !== "object" ||
+        Array.isArray(perfiles) ||
+        !Object.prototype.hasOwnProperty.call(perfiles, usuarioId)
+    ) {
+        return false;
+    }
+
+    const perfil = perfiles[usuarioId];
+    return Boolean(
+        perfil &&
+        typeof perfil === "object" &&
+        !Array.isArray(perfil)
+    );
+}
+
 module.exports = {
     cargarJSON,
 
@@ -525,6 +695,7 @@ module.exports = {
     normalizarId,
     obtenerEquipoDeMiembro,
     obtenerPerfilMiembro,
+    tienePerfilIdentidadExacta,
     obtenerTodosLosPerfiles,
     actualizarPerfilMiembro,
     registrarPerfilMiembro,

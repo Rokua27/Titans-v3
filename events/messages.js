@@ -23,6 +23,7 @@ const { registrarAnuncioLogro, reconciliarAnunciosLogros } = require("../utils/c
 const { desbloquearLogro, obtenerTitulo } = require("../utils/logros");
 const filtroAprendizaje = require("../utils/titansb/filtroAprendizaje");
 const { manejarRegistroPrivado, esIdentidadAdmitida } = require("../community/registration-private-handler");
+const { tienePerfilIdentidadExacta } = require("../utils/titansb/perfilesMiembros");
 const { manejarEdicionPrivada } = require("../community/profile-edit-handler");
 const { entregaPremios, procesarColaEntregasPremios } = require("../utils/economiaCompartida");
 const { crearManejadorPremiosPrivado } = require("../community/handler-premios-privado.cjs");
@@ -166,8 +167,10 @@ function crearServicioAtencionPrivadaSeguro() {
                     reglas
                 }
             }),
-            autorizarUsoIA: async ({ identidad }) =>
-                esIdentidadAdmitida(identidad)
+            autorizarUsoIA: async ({ identidad, sock }) => {
+                return esIdentidadAdmitida(identidad) && Boolean(sock) && tienePerfilIdentidadExacta(identidad);
+            },
+            verificarEvidenciasIA: verificarConocimiento
         });
     } catch (error) {
         console.error(
@@ -508,7 +511,8 @@ if (
     try {
         const resultado = await servicioAtencionPrivada.atender({
             identidad: from,
-            mensaje: texto
+            mensaje: texto,
+            sock
         });
 
         if (

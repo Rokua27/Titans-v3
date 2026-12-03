@@ -76,16 +76,54 @@ function guardarMemorias(memorias) {
 
     asegurarArchivo();
 
-    fs.writeFileSync(
-        ARCHIVO,
-        JSON.stringify(
-            {
-                memorias
-            },
-            null,
-            2
-        )
-    );
+    const temporal =
+        ARCHIVO + ".tmp-" + process.pid + "-" + Date.now();
+
+    let descriptor = null;
+
+    try {
+        const contenido =
+            JSON.stringify({ memorias }, null, 2);
+
+        const permisos =
+            fs.statSync(ARCHIVO).mode & 0o777;
+
+        descriptor = fs.openSync(temporal, "wx", permisos);
+        fs.fchmodSync(descriptor, permisos);
+
+        fs.writeFileSync(descriptor, contenido, "utf8");
+        fs.fsyncSync(descriptor);
+        fs.closeSync(descriptor);
+        descriptor = null;
+
+        fs.renameSync(temporal, ARCHIVO);
+
+        try {
+            const descriptorDirectorio =
+                fs.openSync(DATABASE, "r");
+
+            try {
+                fs.fsyncSync(descriptorDirectorio);
+            } finally {
+                fs.closeSync(descriptorDirectorio);
+            }
+        } catch (_) {}
+
+    } catch (error) {
+        if (descriptor !== null) {
+            try {
+                fs.closeSync(descriptor);
+            } catch (_) {}
+        }
+
+        try {
+            if (fs.existsSync(temporal)) {
+                fs.unlinkSync(temporal);
+            }
+        } catch (_) {}
+
+        throw error;
+    }
 }
 
 // ============================================================
@@ -594,10 +632,7 @@ function guardarMemoria({
             ? confianza
             : "aprendido";
 
-    const origenFinal =
-        origenesPermitidos.includes(origen)
-            ? origen
-            : "comunidad";
+    const origenFinal = "comunidad";
 
     // ========================================================
     // 🛡️ BLINDAJE DE MEMORIA OFICIAL
@@ -615,12 +650,9 @@ function guardarMemoria({
     // será degradada automáticamente a APRENDIDO.
     //
     const confianzaSegura =
-        confianzaFinal === "oficial" &&
-        origenFinal === "sistema"
-            ? "oficial"
-            : confianzaFinal === "oficial"
-                ? "aprendido"
-                : confianzaFinal;
+        confianzaFinal === "oficial"
+            ? "aprendido"
+            : confianzaFinal;
 
     // ========================================================
     // 🆕 NUEVA MEMORIA
@@ -868,8 +900,33 @@ function resolverMemoria(
     const normalizadoNuevo =
         normalizar(contenidoNuevo);
 
+    const confianzasPermitidas = [
+        "oficial",
+        "aprendido",
+        "no_confirmado"
+    ];
+
+    const origenesPermitidos = [
+        "sistema",
+        "comunidad"
+    ];
+
+    const confianzaSolicitada =
+        confianzasPermitidas.includes(opciones.confianza)
+            ? opciones.confianza
+            : "aprendido";
+
+    const origenSolicitado =
+        origenesPermitidos.includes(opciones.origen)
+            ? opciones.origen
+            : "comunidad";
+
     const confianzaNueva =
-        opciones.confianza || "aprendido";
+        confianzaSolicitada === "oficial"
+            ? "aprendido"
+            : confianzaSolicitada;
+
+    const origenNuevoSeguro = "comunidad";
 
     const importanciaNueva =
         Math.max(
@@ -973,13 +1030,21 @@ function resolverMemoria(
 
     if (exacta) {
 
+        const confianzaActual =
+            exacta.confianza === "oficial" &&
+            exacta.origen !== "sistema"
+                ? "aprendido"
+                : confianzasPermitidas.includes(exacta.confianza)
+                    ? exacta.confianza
+                    : "aprendido";
+
         const pesoActual =
-            pesos[exacta.confianza] || 1;
+            pesos[confianzaActual] || 1;
 
         const nuevaConfianza =
             pesoNuevo > pesoActual
                 ? confianzaNueva
-                : exacta.confianza;
+                : confianzaActual;
 
         const nuevaImportancia =
             Math.max(
@@ -990,6 +1055,14 @@ function resolverMemoria(
         exacta.confianza =
             nuevaConfianza;
 
+        if (nuevaConfianza === "oficial") {
+            exacta.origen = "sistema";
+        } else if (opciones.origen !== undefined) {
+            exacta.origen = origenNuevoSeguro;
+        } else if (!origenesPermitidos.includes(exacta.origen)) {
+            exacta.origen = "comunidad";
+        }
+
         exacta.importancia =
             Math.min(
                 nuevaImportancia,
@@ -998,11 +1071,6 @@ function resolverMemoria(
 
         exacta.actualizada =
             new Date().toISOString();
-
-        if (opciones.origen) {
-            exacta.origen =
-                opciones.origen;
-        }
 
         if (opciones.autor) {
             exacta.autor =

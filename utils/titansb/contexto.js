@@ -148,7 +148,7 @@ function construirContexto(
     return historial
         .map(
             (item, index) =>
-                `${index + 1}. Usuario: ${item.mensaje}\n` +
+                `${index + 1}. ${item.usuario || "Usuario"}: ${item.mensaje}\n` +
                 `   TitansB: ${item.respuesta}`
         )
         .join("\n");

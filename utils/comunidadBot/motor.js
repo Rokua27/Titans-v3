@@ -293,6 +293,109 @@ let socialIniciado = false;
 // 🧠 NORMALIZACIÓN
 // ============================================================
 
+// ============================================================
+// INTERACCION CONVERSACIONAL DIRIGIDA A TITANS
+// ============================================================
+const mensajesPropiosIA = new Map();
+const MAX_MENSAJES_PROPIOS_IA = 300;
+const TTL_MENSAJES_PROPIOS_IA = 24 * 60 * 60 * 1000;
+
+function normalizarJidConversacional(jid) {
+    if (typeof jid !== 'string' || !jid.includes('@')) return '';
+    const partes = jid.trim().toLowerCase().split('@');
+    return partes[0].replace(/:\d+$/, '') + '@' + partes[1];
+}
+
+function obtenerContextInfoConversacional(msg) {
+    let contenido = msg && msg.message;
+    for (let i = 0; i < 5 && contenido; i++) {
+        const directo =
+            contenido.extendedTextMessage?.contextInfo ||
+            contenido.imageMessage?.contextInfo ||
+            contenido.videoMessage?.contextInfo ||
+            contenido.documentMessage?.contextInfo;
+        if (directo) return directo;
+        contenido =
+            contenido.ephemeralMessage?.message ||
+            contenido.viewOnceMessage?.message ||
+            contenido.viewOnceMessageV2?.message ||
+            contenido.documentWithCaptionMessage?.message;
+    }
+    return null;
+}
+
+function limpiarMensajesPropiosIA() {
+    const ahora = Date.now();
+    for (const [clave, registro] of mensajesPropiosIA) {
+        if (ahora - registro.fecha > TTL_MENSAJES_PROPIOS_IA) {
+            mensajesPropiosIA.delete(clave);
+        }
+    }
+    while (mensajesPropiosIA.size > MAX_MENSAJES_PROPIOS_IA) {
+        mensajesPropiosIA.delete(mensajesPropiosIA.keys().next().value);
+    }
+}
+
+function registrarMensajePropioIA(grupo, mensajeId) {
+    if (typeof grupo !== 'string' || typeof mensajeId !== 'string' || !mensajeId.trim()) return;
+    limpiarMensajesPropiosIA();
+    mensajesPropiosIA.set(grupo + ':' + mensajeId, { fecha: Date.now() });
+    limpiarMensajesPropiosIA();
+}
+
+function esRespuestaAMensajePropioIA(msg, grupo) {
+    const contexto = obtenerContextInfoConversacional(msg);
+    const stanzaId = contexto?.stanzaId;
+    if (typeof stanzaId !== 'string' || !stanzaId) return false;
+    limpiarMensajesPropiosIA();
+    return mensajesPropiosIA.has(grupo + ':' + stanzaId);
+}
+
+function mencionaIdentidadTitans(sock, msg) {
+    const contexto = obtenerContextInfoConversacional(msg);
+    const mencionados = Array.isArray(contexto?.mentionedJid) ? contexto.mentionedJid : [];
+    const identidadesBot = [sock?.user?.id, sock?.user?.lid]
+        .map(normalizarJidConversacional)
+        .filter(Boolean);
+    if (!identidadesBot.length) return false;
+    return mencionados.some(jid => {
+        const identidad = normalizarJidConversacional(jid);
+        return identidad && identidadesBot.includes(identidad);
+    });
+}
+
+function esLlamadaTextualATitans(texto) {
+    const t = normalizarTexto(texto);
+    return /\b(?:oye|hey|hola|buenas|buenos dias|buenas tardes|buenas noches|gracias)\s+(?:a\s+)?(?:titans(?:\s*b)?|bot)\b/.test(t) || /^(?:titans(?:\s*b)?|bot)\b/.test(t);
+}
+
+function esProvocacionDirigidaATitans(texto) {
+    const t = normalizarTexto(texto);
+    const objetivo = '(?:titans(?:\\s*b)?|bot)';
+    const insulto = '(?:idiota|estupido|estupida|inutil|basura|imbecil|pendejo|pendeja|mierda|malparido|malparida|gonorrea|hp|hpta)';
+
+    const dirigidoDespues = new RegExp(
+        '^' + objetivo + '\\b\\s*(?:(?:eres|estas)\\s+)?(?:(?:un|una)\\s+)?' + insulto + '\\b'
+    );
+
+    const dirigidoAntes = new RegExp(
+        '^(?:eres|estas)\\s+(?:(?:un|una)\\s+)?' + insulto + '\\b\\s+' + objetivo + '\\b'
+    );
+
+    const vocativoInsulto = new RegExp(
+        '^' + insulto + '\\b\\s+' + objetivo + '\\b'
+    );
+
+    return dirigidoDespues.test(t) ||
+        dirigidoAntes.test(t) ||
+        vocativoInsulto.test(t);
+}
+function esInteraccionDirigidaATitans(sock, msg, texto, grupo) {
+    return mencionaIdentidadTitans(sock, msg) ||
+        esRespuestaAMensajePropioIA(msg, grupo) ||
+        esLlamadaTextualATitans(texto) ||
+        esProvocacionDirigidaATitans(texto);
+}
 function normalizarTexto(texto) {
     return texto
         .toLowerCase()
@@ -703,20 +806,7 @@ function detectarIntencionSocial(texto = "") {
     // 🤖 MENCIÓN / LLAMADA DIRECTA A TITANSB
     // ========================================================
 
-    const indicadoresDirectos = [
-        "titansb",
-        "titans b",
-        "bot",
-        "oye bot",
-        "hey bot",
-        "hola bot"
-    ];
-
-    if (
-        indicadoresDirectos.some(
-            indicador => normalizado.includes(indicador)
-        )
-    ) {
+    if (esLlamadaTextualATitans(original)) {
         return {
             intencion: "directo",
             responder: true,
@@ -1431,6 +1521,10 @@ async function procesarMensaje(sock, msg, texto) {
     const intencion =
         detectarIntencionSocial(texto);
 
+    const interaccionDirigidaATitans =
+        esInteraccionDirigidaATitans(sock, msg, texto, from);
+
+
     console.log(
         `🧠 TitansB | intención=${intencion.intencion} | ` +
         `responder=${intencion.responder} | ` +
@@ -1577,7 +1671,10 @@ async function procesarMensaje(sock, msg, texto) {
     // 💬 CONVERSACIÓN CASUAL
     // ========================================================
 
-    if (intencion.intencion === "casual") {
+    if (
+        intencion.intencion === "casual" &&
+        !interaccionDirigidaATitans
+    ) {
         return;
     }
 
@@ -1585,40 +1682,14 @@ async function procesarMensaje(sock, msg, texto) {
     // 😂 RISA
     // ========================================================
 
-    if (intencion.intencion === "risa") {
-
-        const ahora = Date.now();
-        const ultima = ultimaRisa.get(from) || 0;
-
-        if (ahora - ultima < COOLDOWN_RISA) {
-            return;
-        }
-
-        ultimaRisa.set(from, ahora);
-
-        try {
-
-            await sock.sendMessage(from, {
-                text: obtenerRespuesta("risa")
-            });
-
-            console.log(
-                `😂 TitansB | respondió a una risa | grupo=${from}`
-            );
-
-        } catch (error) {
-
-            console.error(
-                "❌ Error respondiendo a risa:",
-                error.message
-            );
-        }
-
+    if (
+        intencion.intencion === "risa" &&
+        !interaccionDirigidaATitans
+    ) {
         return;
     }
 
-    // ========================================================
-    // 🏆 ASISTENTE INTELIGENTE DE TORNEOS
+// 🏆 ASISTENTE INTELIGENTE DE TORNEOS
     // ========================================================
 
     const interpretacionTorneo = interpretarTorneo(texto);
@@ -2509,7 +2580,7 @@ if (interpretacion.accion === "comunicacion_programacion") {
     if (
         intencion.intencion === "directo" ||
         intencion.intencion === "liga" ||
-        intencion.intencion === "pregunta"
+        interaccionDirigidaATitans
     ) {
 
         console.log(
@@ -2517,7 +2588,23 @@ if (interpretacion.accion === "comunicacion_programacion") {
             `tipo=${intencion.intencion} | grupo=${from}`
         );
 
+        if (from !== GRUPO_PRINCIPAL) {
+            console.warn(
+                "TitansB | IA bloqueada: grupo no autorizado."
+            );
+            return;
+        }
+
         try {
+            const validacionMiembro =
+                await validarMiembroEnGrupo(sock, from, sender);
+
+            if (validacionMiembro?.ok !== true) {
+                console.warn(
+                    "TitansB | IA bloqueada: miembro no verificado."
+                );
+                return;
+            }
 
             const resultado =
                 await generarRespuesta(
@@ -2540,12 +2627,14 @@ if (interpretacion.accion === "comunicacion_programacion") {
                 return;
             }
 
-            await sock.sendMessage(
+            const respuestaEnviada = await sock.sendMessage(
                 from,
                 {
                     text: resultado.texto
                 }
             );
+
+            registrarMensajePropioIA(from, respuestaEnviada?.key?.id);
 
             console.log(
                 `🤖 TitansB | respuesta IA enviada | ` +
