@@ -130,6 +130,15 @@ function detectarConsultaTorneo(texto) {
         return "fixture";
     }
 
+    // Consultas generales sobre torneos registrados o en curso.
+    // La fuente oficial disponible informa del torneo configurado actualmente.
+    if (
+        /\b(torneos?|campeonatos?|competencias?|competiciones?|eventos?)\b/.test(t) &&
+        /\b(activos?|activas?|vigentes?|actual|actuales|registrados?|registradas?|disponibles?|abiertos?|abiertas?|en curso)\b/.test(t)
+    ) {
+        return "estado";
+    }
+
     if (
         /\b(estado|situacion|resumen|avance|progreso)\b/.test(t) &&
         /\b(torneo|campeonato|competencia|competicion|evento)\b/.test(t)
