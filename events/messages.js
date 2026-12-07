@@ -1,4 +1,5 @@
 const path = require("node:path");
+const { crearServicioCommandCenter } = require("../community/servicio-command-center.cjs");
 const directorioDatosTitans = process.env.TITANS_DATA_DIR?.trim()
     ? path.resolve(process.env.TITANS_DATA_DIR.trim())
     : path.join(process.cwd(), "database");
@@ -185,6 +186,8 @@ function crearServicioAtencionPrivadaSeguro() {
 const servicioAtencionPrivada =
     crearServicioAtencionPrivadaSeguro();
 
+const servicioCommandCenter = crearServicioCommandCenter({});
+
 console.info(
     "TitansB | Atención privada:",
     servicioAtencionPrivada ? "INICIALIZADA" : "DESACTIVADA"
@@ -226,14 +229,14 @@ async function manejarMensajeIndividual(sock, message) {
 
     const msg = message.messages[0];
 
-    console.log("🔎 C6.5.24 msg.key:", {
-      remoteJid: msg.key?.remoteJid || null,
-      participant: msg.key?.participant || null,
-      senderPn: msg.key?.senderPn || null,
-      senderLid: msg.key?.senderLid || null,
-      participantPn: msg.key?.participantPn || null,
-      participantLid: msg.key?.participantLid || null,
-      fromMe: msg.key?.fromMe || false
+    console.log("🔎 C6.5.24 msg.key (identificadores omitidos):", {
+      hasRemoteJid: typeof msg.key?.remoteJid === "string",
+      hasParticipant: typeof msg.key?.participant === "string",
+      hasSenderPn: typeof msg.key?.senderPn === "string",
+      hasSenderLid: typeof msg.key?.senderLid === "string",
+      hasParticipantPn: typeof msg.key?.participantPn === "string",
+      hasParticipantLid: typeof msg.key?.participantLid === "string",
+      fromMe: Boolean(msg.key?.fromMe)
     });
 
     console.log("🧪 Entró a manejarMensajes");
@@ -277,9 +280,38 @@ async function manejarMensajeIndividual(sock, message) {
     // Limpiar texto
     texto = (texto || "").trim();
 
-    console.log("🧪 Texto recibido:", texto);
+    console.log("🧪 Texto recibido:", Boolean(texto));
 
     const sender = msg.key.participant || msg.key.remoteJid;
+
+    // ======================================
+    // 🔐 TITANS COMMAND CENTER
+    // Interceptar antes de moderación, XP y motor comunitario.
+    // ======================================
+    try {
+        const resultadoCommandCenter =
+            await servicioCommandCenter.procesarMensaje({
+                sock,
+                msg,
+                from,
+                texto
+            });
+
+        if (resultadoCommandCenter?.atendido) return;
+    } catch (error) {
+        console.error(
+            "Titans Command Center | Error interno; mensaje aislado.",
+            error?.code || error?.name || "ERROR_INTERNO"
+        );
+        // Fallo cerrado: nunca continuar hacia el motor comunitario.
+        if (
+            typeof process.env.TITANS_COMMAND_CENTER_GROUP_ID === "string" &&
+            from === process.env.TITANS_COMMAND_CENTER_GROUP_ID.trim()
+        ) {
+            return;
+        }
+    }
+
 
 // ======================================
 // 🛡️ FILTRO GLOBAL DE MODERACIÓN
