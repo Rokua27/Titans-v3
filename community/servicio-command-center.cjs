@@ -272,10 +272,47 @@ function extraerDatosTorneoCommandCenter(texto) {
 
 function crearServicioCommandCenter({ dependencias = {} } = {}) {
     const adaptadorTorneos = dependencias.adaptadorTorneos || require("./adaptador-torneos-command-center.cjs");
+    const adaptadorModeloTorneo = dependencias.adaptadorModeloTorneo ||
+        require("./adaptador-modelo-torneo-command-center.cjs").crearAdaptadorModeloTorneoCommandCenter();
     const obtenerServicioIA = dependencias.obtenerServicioIA ||
         (() => require("../utils/titansb/motor").obtenerServicioIACompartida());
     const buscarWeb = dependencias.buscarWeb ||
         (consulta => require("../utils/titansb/buscador").buscarWeb(consulta));
+
+    // La auditoría de propuestas exige una ruta persistente explícita.
+    // Sin ella, las consultas normales siguen disponibles, pero no se crean
+    // ni resuelven propuestas administrativas.
+    let gestorPropuestas = dependencias.gestorPropuestas || null;
+    if (!gestorPropuestas) {
+        const directorioPropuestas =
+            typeof process.env.TITANS_COMMAND_CENTER_DATA_DIR === "string"
+                ? process.env.TITANS_COMMAND_CENTER_DATA_DIR.trim()
+                : "";
+        if (directorioPropuestas) {
+            try {
+                gestorPropuestas = require("./gestor-propuestas-command-center.cjs")
+                    .crearGestorPropuestasCommandCenter({
+                        directorio: directorioPropuestas,
+                        ownerLid: PROPIETARIO_LID,
+                        obtenerHuellaEstadoActual: async () => {
+                            const modelo = await adaptadorModeloTorneo.obtenerModelo();
+                            return modelo?.disponible === true
+                                ? modelo.huella
+                                : null;
+                        }
+                    });
+            } catch (error) {
+                console.error(
+                    "Titans Command Center | Auditoría de propuestas no disponible.",
+                    error?.code || error?.message || "ERROR_INTERNO"
+                );
+            }
+        }
+    }
+
+    const { planificarTorneo } = require("../utils/asistenteTorneos/planificador");
+    const { validarPlanTorneo } = require("../utils/asistenteTorneos/validador");
+    const { generarConfirmacion } = require("../utils/asistenteTorneos/confirmacion");
 
     async function procesarMensaje({ sock, msg, from, texto }) {
         const grupoConfigurado =
@@ -322,6 +359,50 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             return { atendido: true, autorizado: true };
         }
 
+
+        // Los comandos de resolución se procesan antes de la IA y solo
+        // después de comprobar grupo, LID del propietario y conexión.
+        const comandoResolucion = texto.trim().match(
+            /^(CONFIRMAR|CANCELAR) (CC-\d{8}-[A-F0-9]{8})$/
+        );
+        if (comandoResolucion) {
+            if (!gestorPropuestas) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La auditoría persistente de propuestas no está configurada. No se realizó ninguna acción."
+                });
+                return { atendido: true, autorizado: true, propuestasDisponibles: false };
+            }
+
+            const [, operacion, id] = comandoResolucion;
+            let resultado;
+            if (operacion === "CONFIRMAR") {
+                resultado = await gestorPropuestas.aprobar({ id, identidad });
+            } else {
+                resultado = gestorPropuestas.cancelar({ id, identidad });
+            }
+
+            const mensajes = {
+                APROBADA: `✅ Propuesta ${id} aprobada y registrada. No se ejecutó ninguna modificación del torneo.`,
+                CANCELADA: `🛑 Propuesta ${id} cancelada. No se modificó ningún dato.`,
+                ESTADO_TORNEO_NO_VERIFICABLE: "⚠️ No fue posible verificar el estado actual del torneo. La operación fue rechazada.",
+                ESTADO_TORNEO_CAMBIO: "⚠️ El estado del torneo cambió desde la propuesta. Debes preparar una nueva propuesta.",
+                PROPUESTA_EXPIRADA: "⌛ La propuesta expiró. Debes preparar una nueva propuesta.",
+                PROPUESTA_NO_EXISTE: "⚠️ No existe esa propuesta en la auditoría persistente.",
+                PROPUESTA_NO_PENDIENTE: "⚠️ La propuesta ya fue resuelta y no admite otra operación."
+            };
+            const motivo = resultado?.motivo || "OPERACION_NO_COMPLETADA";
+            await sock.sendMessage(from, {
+                text: resultado?.ok
+                    ? mensajes[resultado.estado] || "Operación registrada. No se ejecutaron cambios administrativos."
+                    : mensajes[motivo] || `⚠️ No se pudo procesar la propuesta (${motivo}). No se ejecutó ninguna acción.`
+            });
+            return {
+                atendido: true,
+                autorizado: true,
+                propuestaResuelta: Boolean(resultado?.ok),
+                ejecucionAdministrativa: false
+            };
+        }
 
         const contextoOperativo = {
             ejecucionAdministrativaHabilitada: false,
@@ -385,58 +466,90 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
         if (esSolicitudCreacion) {
             const datos = extraerDatosTorneoCommandCenter(texto);
+            const camposRequeridos = ["nombre", "premio", "fecha", "hora", "maxEquipos", "formato"];
+            const faltantes = camposRequeridos.filter(campo =>
+                datos[campo] === undefined || datos[campo] === null || datos[campo] === ""
+            );
 
-            if (Object.keys(datos).length > 0) {
+            if (faltantes.length) {
+                contextoOperativo.solicitudCreacionTorneo = {
+                    detectada: true,
+                    datosRecibidos: datos,
+                    camposFaltantes: faltantes,
+                    instruccion: "Solicita al propietario únicamente los datos faltantes. No inventes valores ni guardes una propuesta incompleta."
+                };
+            } else if (!gestorPropuestas) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ No se puede guardar la propuesta: falta configurar TITANS_COMMAND_CENTER_DATA_DIR con almacenamiento persistente. No se creó ni modificó ningún torneo."
+                });
+                return { atendido: true, autorizado: true, propuestaTorneo: false, motivo: "AUDITORIA_PERSISTENTE_NO_CONFIGURADA" };
+            } else {
+                let modelo;
                 try {
-                    const propuesta = adaptadorTorneos.prepararPropuestaTorneo({
-                        accion: "crear_torneo",
-                        datos
+                    modelo = await adaptadorModeloTorneo.obtenerModelo();
+                } catch {
+                    modelo = null;
+                }
+
+                if (!modelo || modelo.disponible !== true || !modelo.datos?.torneo || !/^[a-f0-9]{64}$/i.test(modelo.huella || "")) {
+                    await sock.sendMessage(from, {
+                        text: "⚠️ No se pudo verificar íntegramente el estado de los seis archivos del torneo. La propuesta fue rechazada y no se modificó ningún dato."
                     });
+                    return { atendido: true, autorizado: true, propuestaTorneo: false, motivo: "ESTADO_TORNEO_NO_VERIFICABLE" };
+                }
 
-                    if (
-                        propuesta?.valido === true &&
-                        propuesta?.requiereConfirmacion === true &&
-                        propuesta?.ejecucionHabilitada === false &&
-                        typeof propuesta.textoConfirmacion === "string"
-                    ) {
+                try {
+                    const interpretacion = { accion: "crear_torneo", datos };
+                    const plan = planificarTorneo(interpretacion, modelo.datos.torneo);
+                    const validacion = validarPlanTorneo(plan, modelo.datos.torneo);
+                    const confirmacion = generarConfirmacion(plan, modelo.datos.torneo);
+
+                    if (!validacion?.valido || !confirmacion?.valido) {
                         await sock.sendMessage(from, {
-                            text:
-                                "⚠️ PROPUESTA PENDIENTE DE APROBACIÓN DEL PROPIETARIO.\n" +
-                                "No se ha creado ni modificado ningún torneo.\n\n" +
-                                propuesta.textoConfirmacion +
-                                "\n\n🔒 Ejecución administrativa deshabilitada."
+                            text: "⚠️ La configuración no superó la validación. " +
+                                (validacion?.errores || []).join(" ") +
+                                " No se guardó ninguna propuesta."
                         });
-
-                        return {
-                            atendido: true,
-                            autorizado: true,
-                            propuestaTorneo: true,
-                            ejecucionAdministrativa: false
-                        };
+                        return { atendido: true, autorizado: true, propuestaTorneo: false, motivo: "PLAN_TORNEO_INVALIDO" };
                     }
 
-                    contextoOperativo.propuestaTorneo = {
-                        valido: false,
-                        requiereConfirmacion: true,
-                        errores: propuesta?.errores || ["PROPUESTA_NO_VALIDADA"],
-                        advertencias: propuesta?.advertencias || []
+                    const creada = gestorPropuestas.crear({
+                        accion: "crear_torneo",
+                        datos: { plan, torneoBase: modelo.datos.torneo },
+                        huellaEstado: modelo.huella,
+                        identidad
+                    });
+
+                    if (!creada?.ok) {
+                        await sock.sendMessage(from, {
+                            text: `⚠️ No se pudo registrar la propuesta (${creada?.motivo || "ERROR_AUDITORIA"}). No se modificó ningún dato.`
+                        });
+                        return { atendido: true, autorizado: true, propuestaTorneo: false, motivo: creada?.motivo || "ERROR_AUDITORIA" };
+                    }
+
+                    await sock.sendMessage(from, {
+                        text: "⚠️ PROPUESTA PERSISTENTE REGISTRADA\n\n" +
+                            confirmacion.texto + "\n\n" +
+                            creada.textoConfirmacion +
+                            "\n\n🔒 La aprobación solo registra autorización. No crea ni modifica el torneo."
+                    });
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: true,
+                        propuestaId: creada.propuesta.id,
+                        ejecucionAdministrativa: false
                     };
                 } catch (error) {
                     console.error(
-                        "Titans Command Center | Preparación de propuesta fallida.",
-                        error?.code || error?.name || "ERROR_INTERNO"
+                        "Titans Command Center | Error preparando propuesta persistente.",
+                        error?.code || error?.message || "ERROR_INTERNO"
                     );
-                    contextoOperativo.propuestaTorneo = {
-                        valido: false,
-                        errores: ["NO_SE_PUDO_PREPARAR_LA_PROPUESTA"]
-                    };
+                    await sock.sendMessage(from, {
+                        text: "⚠️ No se pudo preparar o registrar la propuesta. No se modificó ningún dato."
+                    });
+                    return { atendido: true, autorizado: true, propuestaTorneo: false, errorPropuesta: true };
                 }
-            } else {
-                contextoOperativo.solicitudCreacionTorneo = {
-                    detectada: true,
-                    datosRecibidos: {},
-                    instruccion: "Solicita al propietario los datos que faltan. No inventes valores."
-                };
             }
         }
 
