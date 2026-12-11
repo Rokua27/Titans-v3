@@ -86,6 +86,89 @@ function reconstruir(eventos, ahora = Date.now()) {
       continue;
     }
 
+    if (evento.tipo === "EJECUCION_INICIADA") {
+      if (
+        typeof evento.id !== "string" ||
+        !/^CC-\d{8}-[A-F0-9]{8}$/.test(evento.id) ||
+        !/^[a-f0-9]{32}$/.test(evento.operacionId || "") ||
+        !Number.isFinite(evento.fecha) ||
+        !/^\d{5,20}@lid$/.test(evento.identidad || "") ||
+        !esHuellaValida(evento.huellaEstadoVerificada)
+      ) {
+        throw new Error("EVENTO_EJECUCION_INICIADA_INVALIDO");
+      }
+
+      const actual = propuestas.get(evento.id);
+
+      if (!actual || actual.estado !== "APROBADA") {
+        throw new Error("TRANSICION_DE_EJECUCION_INVALIDA");
+      }
+
+      actual.estado = "EJECUCION_PENDIENTE";
+      actual.operacionId = evento.operacionId;
+      actual.ejecucionIniciadaEn = evento.fecha;
+      actual.huellaEjecucion = evento.huellaEstadoVerificada.toLowerCase();
+      actual.actualizadaEn = evento.fecha;
+      actual.resueltaPor = evento.identidad;
+      continue;
+    }
+
+    if (evento.tipo === "EJECUCION_COMPLETADA") {
+      if (
+        typeof evento.id !== "string" ||
+        !/^[a-f0-9]{32}$/.test(evento.operacionId || "") ||
+        !Number.isFinite(evento.fecha) ||
+        !/^\d{5,20}@lid$/.test(evento.identidad || "")
+      ) {
+        throw new Error("EVENTO_EJECUCION_COMPLETADA_INVALIDO");
+      }
+
+      const actual = propuestas.get(evento.id);
+
+      if (
+        !actual ||
+        actual.estado !== "EJECUCION_PENDIENTE" ||
+        actual.operacionId !== evento.operacionId
+      ) {
+        throw new Error("TRANSICION_DE_EJECUCION_INVALIDA");
+      }
+
+      actual.estado = "EJECUTADA";
+      actual.ejecucionCompletadaEn = evento.fecha;
+      actual.actualizadaEn = evento.fecha;
+      continue;
+    }
+
+    if (evento.tipo === "EJECUCION_RECUPERACION_MANUAL") {
+      if (
+        typeof evento.id !== "string" ||
+        !/^[a-f0-9]{32}$/.test(evento.operacionId || "") ||
+        !Number.isFinite(evento.fecha) ||
+        !/^\d{5,20}@lid$/.test(evento.identidad || "") ||
+        ![
+          "ESTADO_TORNEO_DIVERGENTE",
+          "ERROR_EJECUCION_NO_RECONCILIABLE"
+        ].includes(evento.motivo)
+      ) {
+        throw new Error("EVENTO_RECUPERACION_MANUAL_INVALIDO");
+      }
+
+      const actual = propuestas.get(evento.id);
+
+      if (
+        !actual ||
+        actual.estado !== "EJECUCION_PENDIENTE" ||
+        actual.operacionId !== evento.operacionId
+      ) {
+        throw new Error("TRANSICION_DE_RECUPERACION_INVALIDA");
+      }
+
+      actual.estado = "RECUPERACION_MANUAL";
+      actual.motivoRecuperacion = evento.motivo;
+      actual.actualizadaEn = evento.fecha;
+      continue;
+    }
+
     throw new Error("TIPO_EVENTO_COMMAND_CENTER_DESCONOCIDO");
   }
 
@@ -301,6 +384,330 @@ function crearGestorPropuestasCommandCenter({
     return resultado;
   }
 
+
+  async function iniciarEjecucion({ id, identidad } = {}) {
+    if (!validarIdentidad(identidad)) {
+      return { ok: false, motivo: "IDENTIDAD_NO_AUTORIZADA" };
+    }
+
+    if (
+      typeof id !== "string" ||
+      !/^CC-\d{8}-[A-F0-9]{8}$/.test(id)
+    ) {
+      return { ok: false, motivo: "ID_PROPUESTA_INVALIDO" };
+    }
+
+    try {
+      const previas = reconstruir(auditoria.leerEventos(), reloj());
+      const previa = previas.get(id);
+
+      if (!previa) {
+        return { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
+      }
+
+      if (previa.estado === "EJECUCION_PENDIENTE") {
+        return {
+          ok: true,
+          estado: previa.estado,
+          operacionId: previa.operacionId,
+          propuesta: copiarSeguro(previa),
+          duplicada: true
+        };
+      }
+
+      if (previa.estado !== "APROBADA") {
+        return {
+          ok: false,
+          motivo: "PROPUESTA_NO_APROBADA",
+          estado: previa.estado
+        };
+      }
+    } catch (error) {
+      return { ok: false, motivo: error.message };
+    }
+
+    if (typeof obtenerHuellaEstadoActual !== "function") {
+      return {
+        ok: false,
+        motivo: "ESTADO_TORNEO_NO_VERIFICABLE"
+      };
+    }
+
+    let estadoActual;
+    try {
+      estadoActual = await obtenerHuellaEstadoActual();
+    } catch {
+      return {
+        ok: false,
+        motivo: "ESTADO_TORNEO_NO_VERIFICABLE"
+      };
+    }
+
+    const huellaActual = typeof estadoActual === "string"
+      ? estadoActual
+      : estadoActual && estadoActual.disponible === true
+        ? estadoActual.huella
+        : null;
+
+    if (!esHuellaValida(huellaActual)) {
+      return {
+        ok: false,
+        motivo: "ESTADO_TORNEO_NO_VERIFICABLE"
+      };
+    }
+
+    const ahora = reloj();
+    if (!Number.isFinite(ahora)) {
+      return { ok: false, motivo: "RELOJ_NO_VALIDO" };
+    }
+
+    let resultado;
+
+    try {
+      auditoria.transaccion(eventos => {
+        const propuestas = reconstruir(eventos, ahora);
+        const propuesta = propuestas.get(id);
+
+        if (!propuesta) {
+          resultado = { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
+          return null;
+        }
+
+        if (propuesta.estado === "EJECUCION_PENDIENTE") {
+          resultado = {
+            ok: true,
+            estado: propuesta.estado,
+            operacionId: propuesta.operacionId,
+            propuesta: copiarSeguro(propuesta),
+            duplicada: true
+          };
+          return null;
+        }
+
+        if (propuesta.estado !== "APROBADA") {
+          resultado = {
+            ok: false,
+            motivo: "PROPUESTA_NO_APROBADA",
+            estado: propuesta.estado
+          };
+          return null;
+        }
+
+        if (
+          !esHuellaValida(propuesta.huellaDatos) ||
+          huellaDatos(propuesta.datos) !== propuesta.huellaDatos
+        ) {
+          resultado = {
+            ok: false,
+            motivo: "INTEGRIDAD_PROPUESTA_INVALIDA"
+          };
+          return null;
+        }
+
+        if (
+          propuesta.huellaEstado !== huellaActual.toLowerCase()
+        ) {
+          resultado = {
+            ok: false,
+            motivo: "ESTADO_TORNEO_CAMBIO"
+          };
+          return null;
+        }
+
+        const operacionId = crypto.randomBytes(16).toString("hex");
+
+        resultado = {
+          ok: true,
+          estado: "EJECUCION_PENDIENTE",
+          operacionId,
+          propuesta: copiarSeguro(propuesta),
+          duplicada: false
+        };
+
+        return {
+          tipo: "EJECUCION_INICIADA",
+          id,
+          operacionId,
+          identidad,
+          fecha: ahora,
+          huellaEstadoVerificada: huellaActual.toLowerCase()
+        };
+      });
+    } catch (error) {
+      return { ok: false, motivo: error.message };
+    }
+
+    return resultado;
+  }
+
+  function registrarEjecucionCompletada({
+    id,
+    operacionId,
+    identidad
+  } = {}) {
+    if (!validarIdentidad(identidad)) {
+      return { ok: false, motivo: "IDENTIDAD_NO_AUTORIZADA" };
+    }
+
+    if (
+      typeof id !== "string" ||
+      !/^CC-\d{8}-[A-F0-9]{8}$/.test(id) ||
+      typeof operacionId !== "string" ||
+      !/^[a-f0-9]{32}$/.test(operacionId)
+    ) {
+      return { ok: false, motivo: "DATOS_OPERACION_INVALIDOS" };
+    }
+
+    const ahora = reloj();
+    if (!Number.isFinite(ahora)) {
+      return { ok: false, motivo: "RELOJ_NO_VALIDO" };
+    }
+
+    let resultado;
+
+    try {
+      auditoria.transaccion(eventos => {
+        const propuesta = reconstruir(eventos, ahora).get(id);
+
+        if (!propuesta) {
+          resultado = { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
+          return null;
+        }
+
+        if (
+          propuesta.estado === "EJECUTADA" &&
+          propuesta.operacionId === operacionId
+        ) {
+          resultado = {
+            ok: true,
+            estado: "EJECUTADA",
+            duplicada: true
+          };
+          return null;
+        }
+
+        if (
+          propuesta.estado !== "EJECUCION_PENDIENTE" ||
+          propuesta.operacionId !== operacionId
+        ) {
+          resultado = {
+            ok: false,
+            motivo: "OPERACION_NO_COINCIDE"
+          };
+          return null;
+        }
+
+        resultado = {
+          ok: true,
+          estado: "EJECUTADA",
+          duplicada: false
+        };
+
+        return {
+          tipo: "EJECUCION_COMPLETADA",
+          id,
+          operacionId,
+          identidad,
+          fecha: ahora
+        };
+      });
+    } catch (error) {
+      return { ok: false, motivo: error.message };
+    }
+
+    return resultado;
+  }
+
+  function registrarRecuperacionManual({
+    id,
+    operacionId,
+    identidad,
+    motivo
+  } = {}) {
+    if (!validarIdentidad(identidad)) {
+      return { ok: false, motivo: "IDENTIDAD_NO_AUTORIZADA" };
+    }
+
+    if (
+      typeof id !== "string" ||
+      !/^CC-\d{8}-[A-F0-9]{8}$/.test(id) ||
+      typeof operacionId !== "string" ||
+      !/^[a-f0-9]{32}$/.test(operacionId)
+    ) {
+      return { ok: false, motivo: "DATOS_OPERACION_INVALIDOS" };
+    }
+
+    const motivosPermitidos = [
+      "ESTADO_TORNEO_DIVERGENTE",
+      "ERROR_EJECUCION_NO_RECONCILIABLE"
+    ];
+
+    if (!motivosPermitidos.includes(motivo)) {
+      return { ok: false, motivo: "MOTIVO_RECUPERACION_INVALIDO" };
+    }
+
+    const ahora = reloj();
+    if (!Number.isFinite(ahora)) {
+      return { ok: false, motivo: "RELOJ_NO_VALIDO" };
+    }
+
+    let resultado;
+
+    try {
+      auditoria.transaccion(eventos => {
+        const propuesta = reconstruir(eventos, ahora).get(id);
+
+        if (!propuesta) {
+          resultado = { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
+          return null;
+        }
+
+        if (
+          propuesta.estado === "RECUPERACION_MANUAL" &&
+          propuesta.operacionId === operacionId &&
+          propuesta.motivoRecuperacion === motivo
+        ) {
+          resultado = {
+            ok: true,
+            estado: "RECUPERACION_MANUAL",
+            duplicada: true
+          };
+          return null;
+        }
+
+        if (
+          propuesta.estado !== "EJECUCION_PENDIENTE" ||
+          propuesta.operacionId !== operacionId
+        ) {
+          resultado = {
+            ok: false,
+            motivo: "OPERACION_NO_COINCIDE"
+          };
+          return null;
+        }
+
+        resultado = {
+          ok: true,
+          estado: "RECUPERACION_MANUAL",
+          duplicada: false
+        };
+
+        return {
+          tipo: "EJECUCION_RECUPERACION_MANUAL",
+          id,
+          operacionId,
+          identidad,
+          fecha: ahora,
+          motivo
+        };
+      });
+    } catch (error) {
+      return { ok: false, motivo: error.message };
+    }
+
+    return resultado;
+  }
+
   function cancelar({ id, identidad } = {}) {
     if (!validarIdentidad(identidad)) {
       return { ok: false, motivo: "IDENTIDAD_NO_AUTORIZADA" };
@@ -366,6 +773,9 @@ function crearGestorPropuestasCommandCenter({
   return Object.freeze({
     crear,
     aprobar,
+    iniciarEjecucion,
+    registrarEjecucionCompletada,
+    registrarRecuperacionManual,
     cancelar,
     obtener,
     listar,

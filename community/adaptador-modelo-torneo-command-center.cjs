@@ -85,6 +85,17 @@ function proyectarObjeto(origen, campos) {
   return salida;
 }
 
+function proyectarConstanciaCommandCenter(torneo) {
+  const metadata = torneo && torneo._titansCommandCenter;
+  const operacionId = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+    ? metadata.operacionId
+    : null;
+  return {
+    operacionId: typeof operacionId === "string" && /^[a-f0-9]{32}$/.test(operacionId)
+      ? operacionId
+      : null
+  };
+}
 function crearAdaptadorModeloTorneoCommandCenter({
   directorio,
   leerArchivo
@@ -167,6 +178,7 @@ function crearAdaptadorModeloTorneoCommandCenter({
 
     return {
       torneo: proyectarObjeto(documentos.torneo, CAMPOS_TORNEO),
+      commandCenter: proyectarConstanciaCommandCenter(documentos.torneo),
       temporada: proyectarObjeto(documentos.temporada, CAMPOS_TEMPORADA),
       inscritos: inscritos.length,
       totalEquipos: equipos.length,

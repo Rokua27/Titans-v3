@@ -2462,8 +2462,8 @@ function resolverAutorLiga(autorId) {
         const path = require("path");
 
         const archivoUsuarios = path.join(
-            __dirname,
-            "../../database/usuarios.json"
+            directorioDatosTitans,
+            "usuarios.json"
         );
 
         if (!fs.existsSync(archivoUsuarios)) {

@@ -1,5 +1,10 @@
 "use strict";
 
+const {
+    verificarCambiosAplicados
+} = require("./verificador-reconciliacion-command-center.cjs");
+
+
 // Identidad exclusiva del propietario, independiente de los permisos
 // globales de SuperAdmin. La variable contiene un LID, nunca un PN.
 const esLidValido = id =>
@@ -279,6 +284,27 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
     const buscarWeb = dependencias.buscarWeb ||
         (consulta => require("../utils/titansb/buscador").buscarWeb(consulta));
 
+    // La ejecución administrativa requiere dos interruptores independientes.
+    // Ambos permanecen desactivados salvo configuración explícita.
+    // La IA no puede modificar estas autorizaciones.
+    const crearEjecutorCommandCenter =
+        require("./ejecutor-command-center.cjs").crearEjecutorCommandCenter;
+
+    const ejecucionAdministrativaHabilitada =
+        dependencias.ejecucionAdministrativaHabilitada === true ||
+        process.env.TITANS_COMMAND_CENTER_EXECUTION_ENABLED === "true";
+
+    const operacionesDeEscrituraHabilitadas =
+        dependencias.operacionesDeEscrituraHabilitadas === true ||
+        process.env.TITANS_COMMAND_CENTER_WRITE_ENABLED === "true";
+
+    const ejecutorCommandCenter = dependencias.ejecutorCommandCenter ||
+        crearEjecutorCommandCenter({
+            ejecucionAdministrativaHabilitada,
+            operacionesDeEscrituraHabilitadas,
+            ejecutarPlanTorneo: dependencias.ejecutarPlanTorneo
+        });
+
     // La auditoría de propuestas exige una ruta persistente explícita.
     // Sin ella, las consultas normales siguen disponibles, pero no se crean
     // ni resuelven propuestas administrativas.
@@ -360,6 +386,162 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
         }
 
 
+        // RECONCILIAR solo verifica una escritura ya realizada.
+        // Nunca invoca el ejecutor ni vuelve a modificar el torneo.
+        const comandoReconciliacion = texto.trim().match(
+            /^RECONCILIAR (CC-\d{8}-[A-F0-9]{8})$/
+        );
+
+        if (comandoReconciliacion) {
+            const [, id] = comandoReconciliacion;
+
+            if (
+                !gestorPropuestas ||
+                typeof gestorPropuestas.obtener !== "function" ||
+                typeof gestorPropuestas.registrarEjecucionCompletada !== "function" ||
+                !adaptadorModeloTorneo ||
+                typeof adaptadorModeloTorneo.obtenerModelo !== "function"
+            ) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La reconciliación no está disponible por falta de componentes persistentes. No se modificó el torneo."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: "COMPONENTES_NO_DISPONIBLES"
+                };
+            }
+
+            let propuesta;
+
+            try {
+                propuesta = gestorPropuestas.obtener(id);
+            } catch {
+                propuesta = null;
+            }
+
+            if (!propuesta) {
+                await sock.sendMessage(from, {
+                    text: `⚠️ No existe la propuesta ${id} en la auditoría persistente. No se realizó ninguna acción.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: "PROPUESTA_NO_EXISTE"
+                };
+            }
+
+            if (propuesta.estado === "EJECUTADA") {
+                await sock.sendMessage(from, {
+                    text: `✅ La propuesta ${id} ya figura como ejecutada y cerrada en auditoría. No se repitió ninguna operación.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: true,
+                    duplicada: true
+                };
+            }
+
+            if (propuesta.estado !== "EJECUCION_PENDIENTE") {
+                const motivoEstado = propuesta.estado === "RECUPERACION_MANUAL"
+                    ? "La propuesta está en recuperación manual."
+                    : `La propuesta está en estado ${propuesta.estado || "DESCONOCIDO"} y no admite reconciliación.`;
+
+                await sock.sendMessage(from, {
+                    text: `⚠️ ${motivoEstado} No se modificó el torneo ni la auditoría.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: "ESTADO_NO_RECONCILIABLE"
+                };
+            }
+
+            const operacionId = propuesta.operacionId;
+            const plan = propuesta.datos?.plan;
+
+            if (
+                typeof operacionId !== "string" ||
+                !/^[a-f0-9]{32}$/.test(operacionId) ||
+                !plan
+            ) {
+                await sock.sendMessage(from, {
+                    text: `⚠️ La propuesta ${id} no contiene una referencia de operación y un plan íntegros. Sigue pendiente para revisión manual.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: "DATOS_OPERACION_INVALIDOS"
+                };
+            }
+
+            let modelo;
+
+            try {
+                modelo = await adaptadorModeloTorneo.obtenerModelo();
+            } catch {
+                modelo = null;
+            }
+
+            const verificacion = verificarCambiosAplicados({
+                plan,
+                modelo,
+                operacionId
+            });
+
+            if (verificacion.verificable !== true) {
+                await sock.sendMessage(from, {
+                    text:
+                        `⚠️ No se pudo demostrar que la operación ${id} quedó aplicada. Motivo: ${verificacion.motivo}. La propuesta continúa pendiente; no se repitió ninguna escritura.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: verificacion.motivo
+                };
+            }
+
+            // El gestor vuelve a comprobar estado e identificador dentro
+            // de su transacción antes de cerrar la auditoría.
+            const cierre = gestorPropuestas.registrarEjecucionCompletada({
+                id,
+                operacionId,
+                identidad
+            });
+
+            if (cierre?.ok !== true) {
+                await sock.sendMessage(from, {
+                    text:
+                        `⚠️ Los cambios de ${id} coinciden con su constancia, pero no se pudo cerrar la auditoría (${cierre?.motivo || "ERROR_DE_CIERRE"}). No se ejecutó ninguna escritura adicional.`
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    reconciliacion: false,
+                    motivo: cierre?.motivo || "ERROR_DE_CIERRE"
+                };
+            }
+
+            await sock.sendMessage(from, {
+                text:
+                    `✅ Reconciliación completada para ${id}. La constancia persistente y todos los campos del plan fueron verificados. La auditoría quedó cerrada. No se volvió a ejecutar el torneo.`
+            });
+
+            return {
+                atendido: true,
+                autorizado: true,
+                reconciliacion: true,
+                duplicada: cierre.duplicada === true,
+                cambiosVerificados: verificacion.cambiosVerificados
+            };
+        }
+
         // Los comandos de resolución se procesan antes de la IA y solo
         // después de comprobar grupo, LID del propietario y conexión.
         const comandoResolucion = texto.trim().match(
@@ -375,8 +557,40 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
             const [, operacion, id] = comandoResolucion;
             let resultado;
+            let ejecucion = null;
+            let estadoPersistido = null;
+
             if (operacion === "CONFIRMAR") {
                 resultado = await gestorPropuestas.aprobar({ id, identidad });
+
+                // Si ya fue resuelta, consultar el estado persistido.
+                // Nunca iniciar otra ejecución desde una aprobación repetida.
+                if (
+                    resultado?.ok !== true &&
+                    resultado?.motivo === "PROPUESTA_NO_PENDIENTE"
+                ) {
+                    try {
+                        estadoPersistido =
+                            gestorPropuestas.obtener(id)?.estado || null;
+                    } catch {
+                        estadoPersistido = null;
+                    }
+                }
+
+                // Aprobar registra la autorización. La ejecución solo se
+                // intenta si existe una habilitación explícita.
+                if (
+                    resultado?.ok === true &&
+                    resultado.estado === "APROBADA" &&
+                    ejecutorCommandCenter.estaHabilitado()
+                ) {
+                    ejecucion = await ejecutorCommandCenter.ejecutar({
+                        id,
+                        identidad,
+                        gestorPropuestas,
+                        obtenerModelo: () => adaptadorModeloTorneo.obtenerModelo()
+                    });
+                }
             } else {
                 resultado = gestorPropuestas.cancelar({ id, identidad });
             }
@@ -390,17 +604,56 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 PROPUESTA_NO_EXISTE: "⚠️ No existe esa propuesta en la auditoría persistente.",
                 PROPUESTA_NO_PENDIENTE: "⚠️ La propuesta ya fue resuelta y no admite otra operación."
             };
+
             const motivo = resultado?.motivo || "OPERACION_NO_COMPLETADA";
-            await sock.sendMessage(from, {
-                text: resultado?.ok
-                    ? mensajes[resultado.estado] || "Operación registrada. No se ejecutaron cambios administrativos."
-                    : mensajes[motivo] || `⚠️ No se pudo procesar la propuesta (${motivo}). No se ejecutó ninguna acción.`
-            });
+            let textoRespuesta;
+
+            if (estadoPersistido === "EJECUCION_PENDIENTE") {
+                textoRespuesta =
+                    `⏳ La propuesta ${id} ya tiene una ejecución pendiente. No se inició otra ni se repetirán escrituras automáticamente. Si el proceso se interrumpió, requiere revisión manual.`;
+            } else if (estadoPersistido === "APROBADA") {
+                textoRespuesta =
+                    `ℹ️ La propuesta ${id} ya estaba aprobada. No se inició una segunda ejecución.`;
+            } else if (estadoPersistido === "EJECUTADA") {
+                textoRespuesta =
+                    `✅ La propuesta ${id} ya fue ejecutada y quedó registrada. No se repetirá.`;
+            } else if (estadoPersistido === "RECUPERACION_MANUAL") {
+                textoRespuesta =
+                    `⚠️ La propuesta ${id} está en recuperación manual. Requiere revisión; no se repetirá automáticamente.`;
+            } else if (!resultado?.ok) {
+                textoRespuesta = mensajes[motivo] ||
+                    `⚠️ No se pudo procesar la propuesta (${motivo}). No se ejecutó ninguna acción.`;
+            } else if (ejecucion?.ok && ejecucion.ejecutado) {
+                textoRespuesta =
+                    `✅ Propuesta ${id} ejecutada y registrada correctamente.`;
+            } else if (ejecucion?.ejecutado && !ejecucion.auditoriaCompleta) {
+                textoRespuesta =
+                    `⚠️ La operación ${id} informó cambios realizados, pero su cierre de auditoría está pendiente. No vuelvas a confirmarla. Requiere revisión manual.`;
+            } else if (ejecucion?.recuperacionRegistrada) {
+                textoRespuesta =
+                    `⚠️ La operación ${id} se detuvo y quedó registrada para recuperación manual. Motivo: ${ejecucion.motivo}. No se repetirá automáticamente.`;
+            } else if (ejecucion && !ejecucion.ejecutado) {
+                textoRespuesta =
+                    `⚠️ La propuesta ${id} fue aprobada, pero no se ejecutó. Motivo: ${ejecucion.motivo || "ERROR_NO_ESPECIFICADO"}.`;
+            } else {
+                textoRespuesta = mensajes[resultado.estado] ||
+                    "Operación registrada. No se ejecutaron cambios administrativos.";
+            }
+
+            await sock.sendMessage(from, { text: textoRespuesta });
+
             return {
                 atendido: true,
                 autorizado: true,
                 propuestaResuelta: Boolean(resultado?.ok),
-                ejecucionAdministrativa: false
+                ejecucionAdministrativa: ejecucion?.ejecutado === true,
+                ejecucionCommandCenter: ejecucion
+                    ? {
+                        ok: ejecucion.ok === true,
+                        motivo: ejecucion.motivo || null,
+                        auditoriaCompleta: ejecucion.auditoriaCompleta === true
+                    }
+                    : null
             };
         }
 

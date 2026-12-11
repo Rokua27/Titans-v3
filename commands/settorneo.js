@@ -1,4 +1,4 @@
-const { leerJSON, guardarJSON } = require("../utils/database");
+const { actualizarJSONConBloqueo } = require("../utils/database");
 const { esAdmin } = require("../utils/admin");
 
 module.exports = {
@@ -41,8 +41,6 @@ module.exports = {
     const [campo, ...contenido] = texto.split(" ");
     const valor = contenido.join(" ");
 
-    const torneo = leerJSON("torneo.json");
-
     const camposValidos = {
       estado: "estado",
       formato: "formato",
@@ -65,9 +63,24 @@ Campos disponibles:
       });
     }
 
-    torneo[camposValidos[campo]] = valor;
+    try {
+      actualizarJSONConBloqueo("torneo.json", torneoActual => {
+        if (!torneoActual || typeof torneoActual !== "object" || Array.isArray(torneoActual)) {
+          throw new Error("DATOS_TORNEO_INVALIDOS");
+        }
 
-    guardarJSON("torneo.json", torneo);
+        const torneo = { ...torneoActual };
+        torneo[camposValidos[campo]] = valor;
+
+        return { datos: torneo, resultado: true };
+      });
+    } catch (error) {
+      console.error("[SETTORNEO] No se pudo actualizar el torneo:", error.message);
+
+      return await sock.sendMessage(from, {
+        text: "⚠️ No se pudo actualizar el torneo porque hubo un conflicto o un error de escritura. Intenta nuevamente."
+      });
+    }
 
     await sock.sendMessage(from, {
       text: `✅ *${campo}* actualizado correctamente.`

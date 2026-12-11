@@ -2,9 +2,20 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
+function obtenerDirectorioDatos(opciones = {}) {
+    const directorioConfigurado =
+        typeof process.env.TITANS_DATA_DIR === "string"
+            ? process.env.TITANS_DATA_DIR.trim()
+            : "";
+
+    return opciones.directorio ||
+        (directorioConfigurado
+            ? path.resolve(directorioConfigurado)
+            : path.join(__dirname, "..", "database"));
+}
+
 function crearDatabase(opciones = {}) {
-    const carpeta = opciones.directorio ||
-        path.join(__dirname, "..", "database");
+    const carpeta = obtenerDirectorioDatos(opciones);
 
     const MAX_RESPALDOS = 5;
     const INTERVALO_RESPALDO_MS = 6 * 60 * 60 * 1000;
@@ -218,10 +229,45 @@ function crearDatabase(opciones = {}) {
         }
     }
 
-    function guardarJSON(archivo, datos) {
-        const ruta = rutaArchivo(archivo);
 
-        // Validar antes de crear respaldos o modificar archivos.
+    function conBloqueoTorneo(ruta, operacion) {
+        const bloqueo = ruta + ".lock";
+        let descriptor;
+
+        try {
+            descriptor = fs.openSync(bloqueo, "wx", 0o600);
+        } catch (error) {
+            if (error.code === "EEXIST") {
+                throw new Error(
+                    "TORNEO_OCUPADO_O_BLOQUEO_EXISTENTE"
+                );
+            }
+            throw error;
+        }
+
+        try {
+            fs.writeFileSync(
+                descriptor,
+                JSON.stringify({
+                    pid: process.pid,
+                    creadoEn: Date.now()
+                }),
+                "utf8"
+            );
+            fs.fsyncSync(descriptor);
+
+            return operacion();
+        } finally {
+            try {
+                fs.closeSync(descriptor);
+            } finally {
+                // Solo elimina el bloqueo que este proceso creó.
+                fs.unlinkSync(bloqueo);
+            }
+        }
+    }
+
+    function guardarInterno(archivo, ruta, datos) {
         const contenido = JSON.stringify(datos, null, 2);
 
         if (contenido === undefined) {
@@ -251,7 +297,51 @@ function crearDatabase(opciones = {}) {
         escribirAtomico(ruta, datos);
     }
 
-    return { leerJSON, leerJSONEstricto, guardarJSON };
+    function guardarJSON(archivo, datos) {
+        const ruta = rutaArchivo(archivo);
+
+        if (archivo === "torneo.json") {
+            return conBloqueoTorneo(
+                ruta,
+                () => guardarInterno(archivo, ruta, datos)
+            );
+        }
+
+        return guardarInterno(archivo, ruta, datos);
+    }
+
+    function actualizarJSONConBloqueo(archivo, transformar) {
+        if (archivo !== "torneo.json") {
+            throw new Error("ARCHIVO_NO_PERMITIDO_PARA_ACTUALIZACION_PROTEGIDA");
+        }
+
+        if (typeof transformar !== "function") {
+            throw new Error("TRANSFORMADOR_INVALIDO");
+        }
+
+        const ruta = rutaArchivo(archivo);
+
+        return conBloqueoTorneo(ruta, () => {
+            const actual = fs.existsSync(ruta)
+                ? JSON.parse(fs.readFileSync(ruta, "utf8"))
+                : null;
+
+            const cambio = transformar(actual);
+
+            if (
+                !cambio ||
+                typeof cambio !== "object" ||
+                !Object.prototype.hasOwnProperty.call(cambio, "datos")
+            ) {
+                throw new Error("RESULTADO_DE_ACTUALIZACION_INVALIDO");
+            }
+
+            guardarInterno(archivo, ruta, cambio.datos);
+            return cambio.resultado;
+        });
+    }
+
+    return { leerJSON, leerJSONEstricto, guardarJSON, actualizarJSONConBloqueo };
 }
 
 const database = crearDatabase();
@@ -260,5 +350,7 @@ module.exports = {
     leerJSON: database.leerJSON,
     leerJSONEstricto: database.leerJSONEstricto,
     guardarJSON: database.guardarJSON,
-    crearDatabase
+    actualizarJSONConBloqueo: database.actualizarJSONConBloqueo,
+    crearDatabase,
+    obtenerDirectorioDatos
 };
