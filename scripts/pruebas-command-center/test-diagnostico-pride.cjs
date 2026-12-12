@@ -26,6 +26,8 @@ const {
 let modeloSimulado;
 let consultasModelo = 0;
 let consultasIA = 0;
+let consultasWeb = 0;
+let llamadasConsultas = [];
 const mensajes = [];
 
 const adaptadorModeloTorneo = {
@@ -35,22 +37,98 @@ const adaptadorModeloTorneo = {
     }
 };
 
+const datosConsultas = {
+    estado: {
+        torneo: { nombre: "Titans Pride Cup 5Q", estado: "activo" },
+        temporada: { nombre: "Titans Pride Cup 5Q", estado: "en curso" },
+        inscritos: 2,
+        totalEquipos: 2,
+        partidosJugados: 1,
+        partidosTotales: 2,
+        progreso: 50,
+        lider: "Equipo Alfa",
+        campeonActual: "Campeón anterior"
+    },
+    equipos: {
+        total: 2,
+        equipos: [
+            { nombre: "Equipo Alfa", tag: "ALFA", region: "Colombia" },
+            { nombre: "Equipo Beta", tag: "BETA", region: "Colombia" }
+        ]
+    },
+    tabla: {
+        total: 2,
+        equipos: [
+            { nombre: "Equipo Alfa", puntos: 3, pj: 1, victorias: 1, derrotas: 0, empates: 0, diferencia: 2 },
+            { nombre: "Equipo Beta", puntos: 0, pj: 1, victorias: 0, derrotas: 1, empates: 0, diferencia: -2 }
+        ]
+    },
+    fixture: {
+        total: 2,
+        jugados: 1,
+        pendientes: 1,
+        partidos: [
+            { equipo1: "Equipo Alfa", equipo2: "Equipo Beta", ganador: "Equipo Alfa", fecha: "2026-12-01", jornada: "1", marcador: "2-0" },
+            { equipo1: "Equipo Beta", equipo2: "Equipo Alfa", fecha: "2026-12-02", jornada: "2" }
+        ]
+    },
+    resultados: {
+        total: 1,
+        resultados: [
+            { partidoNumero: 1, equipo1: "Equipo Alfa", equipo2: "Equipo Beta", ganador: "Equipo Alfa", marcador: "2-0", fecha: "2026-12-01" }
+        ]
+    },
+    jornadas: {
+        total: 1,
+        jornadas: [
+            { numero: "1", fecha: "2026-12-01", partidos: ["Partido 1"] }
+        ]
+    }
+};
+
+const adaptadorTorneos = {
+    consultarTorneo(tipo) {
+        llamadasConsultas.push(tipo);
+
+        if (tipo === "estado" && adaptadorTorneos.estadoNoDisponible) {
+            return { valido: false, error: "DATOS_NO_DISPONIBLES" };
+        }
+
+        if (tipo === "estado" && adaptadorTorneos.otroTorneo) {
+            return {
+                valido: true,
+                tipo,
+                datos: {
+                    ...datosConsultas.estado,
+                    torneo: { nombre: "Otro torneo" }
+                }
+            };
+        }
+
+        return {
+            valido: true,
+            tipo,
+            estadoDatos: "consultado",
+            datos: datosConsultas[tipo]
+        };
+    },
+    estadoNoDisponible: false,
+    otroTorneo: false
+};
+
 const servicio = crearServicioCommandCenter({
     dependencias: {
-        adaptadorTorneos: {
-            consultarTorneo() {
-                throw new Error("El diagnóstico no debe consultar este adaptador.");
-            }
-        },
+        adaptadorTorneos,
         adaptadorModeloTorneo,
         obtenerServicioIA: () => ({
             async consultar() {
                 consultasIA++;
-                return { texto: "IA no debería intervenir." };
+                return { texto: "La IA no debe intervenir." };
             }
         }),
         buscarWeb: async () => {
-            throw new Error("El diagnóstico no debe consultar la web.");
+            consultasWeb++;
+            throw new Error("El buscador no debe intervenir.");
         }
     }
 });
@@ -58,13 +136,6 @@ const servicio = crearServicioCommandCenter({
 const sock = {
     async sendMessage(destino, contenido) {
         mensajes.push({ destino, contenido });
-    }
-};
-
-const msg = {
-    key: {
-        participant: propietario,
-        participantLid: propietario
     }
 };
 
@@ -85,17 +156,21 @@ async function enviar(texto, identidad = propietario, grupo =
     });
 }
 
+function textoEnviado(desde = 0) {
+    return mensajes.slice(desde).map(m => m.contenido.text).join("\n");
+}
+
 async function ejecutar() {
     try {
         modeloSimulado = {
             disponible: true,
             huella: "a".repeat(64),
             datos: {
-                torneo: { nombre: "Torneo actual" },
-                temporada: { nombre: "Temporada actual" },
+                torneo: { nombre: "Titans Pride Cup 5Q" },
+                temporada: { nombre: "Titans Pride Cup 5Q" },
                 historial: [{
                     temporada: "Titans Pride Cup 5Q",
-                    campeon: "Equipo Alfa",
+                    campeon: "Equipo Alfa\nINYECCION_CONTROL",
                     subcampeon: "Equipo Beta",
                     tercerLugar: "Equipo Gamma",
                     fecha: "2026-01-15"
@@ -103,70 +178,116 @@ async function ejecutar() {
             }
         };
 
-        const encontrado = await enviar(
-            "DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q"
-        );
+        let desde = mensajes.length;
+        let resultado = await enviar("DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q");
 
-        assert.equal(encontrado.diagnosticoSoloLectura, true);
-        assert.equal(encontrado.disponible, true);
-        assert.equal(encontrado.coincidenciasHistorial, 1);
-        assert.match(mensajes.at(-1).contenido.text, /Equipo Alfa/);
-        assert.match(mensajes.at(-1).contenido.text, /Consulta de solo lectura/);
-        console.log("OK 1: encuentra Pride Cup y devuelve sus datos históricos.");
+        assert.equal(resultado.diagnosticoSoloLectura, true);
+        assert.equal(resultado.disponible, true);
+        assert.equal(resultado.coincidenciasHistorial, 1);
+        assert.deepEqual(llamadasConsultas, [
+            "estado", "equipos", "tabla", "fixture", "resultados", "jornadas"
+        ]);
 
-        modeloSimulado.datos.historial = [{
-            temporada: "Otra temporada",
-            campeon: "Equipo Delta"
-        }];
+        let salida = textoEnviado(desde);
+        for (const seccion of [
+            "ESTADO DEL TORNEO",
+            "EQUIPOS INSCRITOS",
+            "TABLA DE POSICIONES",
+            "FIXTURE",
+            "RESULTADOS REGISTRADOS",
+            "JORNADAS",
+            "Equipo Alfa"
+        ]) {
+            assert.match(salida, new RegExp(seccion));
+        }
 
-        const ausente = await enviar(
-            "DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q"
-        );
+        assert.match(salida, /Consulta de solo lectura/);
+        assert.match(salida, /Campeón: Equipo Alfa INYECCION_CONTROL/);
+        assert.doesNotMatch(salida, /\\nINYECCION_CONTROL/);
+        console.log("OK 1: diagnóstico completo y seis consultas en orden.");
 
-        assert.equal(ausente.diagnosticoSoloLectura, true);
-        assert.equal(ausente.coincidenciasHistorial, 0);
-        assert.match(mensajes.at(-1).contenido.text, /SIN COINCIDENCIAS/);
-        assert.match(mensajes.at(-1).contenido.text, /no demuestra que el torneo nunca haya existido/i);
-        console.log("OK 2: ausencia de coincidencias sin afirmar inexistencia.");
+        desde = mensajes.length;
+        llamadasConsultas = [];
+        adaptadorTorneos.otroTorneo = true;
 
+        resultado = await enviar("DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q");
+
+        assert.equal(resultado.disponible, false);
+        assert.deepEqual(llamadasConsultas, ["estado"]);
+        assert.match(textoEnviado(desde), /NO VERIFICABLE/);
+        assert.doesNotMatch(textoEnviado(desde), /Equipo Alfa/);
+        console.log("OK 2: otro torneo impide consultar las demás categorías.");
+
+        adaptadorTorneos.otroTorneo = false;
+        adaptadorTorneos.estadoNoDisponible = true;
+        llamadasConsultas = [];
+        desde = mensajes.length;
+
+        resultado = await enviar("DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q");
+
+        assert.equal(resultado.disponible, false);
+        assert.deepEqual(llamadasConsultas, ["estado"]);
+        assert.match(textoEnviado(desde), /NO VERIFICABLE/);
+        console.log("OK 3: estado no disponible detiene el diagnóstico.");
+
+        adaptadorTorneos.estadoNoDisponible = false;
         modeloSimulado = {
             disponible: false,
             motivo: "ARCHIVO_AUSENTE_HISTORIAL",
             datos: null
         };
+        llamadasConsultas = [];
+        desde = mensajes.length;
 
-        const noVerificable = await enviar(
-            "DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q"
-        );
+        resultado = await enviar("DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q");
 
-        assert.equal(noVerificable.disponible, false);
-        assert.match(mensajes.at(-1).contenido.text, /NO VERIFICABLE/);
-        assert.match(mensajes.at(-1).contenido.text, /No se realizó ningún cambio/);
-        console.log("OK 3: datos no disponibles producen NO VERIFICABLE.");
+        assert.equal(resultado.disponible, false);
+        assert.equal(llamadasConsultas.length, 0);
+        assert.match(textoEnviado(desde), /NO VERIFICABLE/);
+        console.log("OK 4: modelo no disponible no consulta el adaptador.");
 
-        const antes = consultasModelo;
-        const rechazado = await enviar(
+        modeloSimulado = {
+            disponible: true,
+            huella: "b".repeat(64),
+            datos: {
+                torneo: { nombre: "Otro torneo" },
+                temporada: { nombre: "Otra temporada" },
+                historial: [{ temporada: "Otra temporada" }]
+            }
+        };
+        desde = mensajes.length;
+        resultado = await enviar("DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q");
+
+        assert.equal(resultado.coincidenciasActuales, 0);
+        assert.equal(resultado.coincidenciasHistorial, 0);
+        assert.match(textoEnviado(desde), /SIN COINCIDENCIAS/);
+        console.log("OK 5: no inventa coincidencias históricas.");
+
+        const antesModelo = consultasModelo;
+        const antesConsultas = llamadasConsultas.length;
+
+        resultado = await enviar(
             "DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q",
             "999999@lid"
         );
 
-        assert.equal(rechazado.autorizado, false);
-        assert.equal(consultasModelo, antes);
-        console.log("OK 4: identidad no autorizada no consulta el modelo.");
+        assert.equal(resultado.autorizado, false);
+        assert.equal(consultasModelo, antesModelo);
+        assert.equal(llamadasConsultas.length, antesConsultas);
+        console.log("OK 6: identidad no autorizada no consulta datos.");
 
-        const otroGrupo = await enviar(
+        resultado = await enviar(
             "DIAGNOSTICO TORNEO TITANS PRIDE CUP 5Q",
             propietario,
             "120363000000000001@g.us"
         );
 
-        assert.equal(otroGrupo.atendido, false);
-        assert.equal(consultasModelo, antes);
-        console.log("OK 5: otro grupo no activa el diagnóstico.");
+        assert.equal(resultado.atendido, false);
+        console.log("OK 7: otro grupo no activa el diagnóstico.");
 
         assert.equal(consultasIA, 0);
-        assert.equal(consultasModelo, 3);
-        console.log("OK 6: cero llamadas a IA; solo tres lecturas simuladas.");
+        assert.equal(consultasWeb, 0);
+        console.log("OK 8: cero llamadas a IA y buscador web.");
 
         console.log("PRUEBA DE DIAGNÓSTICO PRIDE SUPERADA.");
     } catch (error) {

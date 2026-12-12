@@ -385,8 +385,7 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             return { atendido: true, autorizado: true };
         }
 
-        // Diagnóstico histórico estrictamente de lectura.
-        // Solo responde al propietario validado en el grupo configurado.
+        // Diagnóstico Pride Cup: lectura estricta y proyección segura.
         if (
             normalizarTextoCommandCenter(texto.trim()) ===
             "diagnostico torneo titans pride cup 5q"
@@ -439,28 +438,35 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 contieneObjetivo(registro.temporada)
             );
 
-            const lineas = [
+            const lineasIniciales = [
                 "DIAGNÓSTICO TITANS PRIDE CUP 5Q",
                 "Consulta de solo lectura."
             ];
 
             if (coincidenciasActuales.length) {
-                lineas.push(
+                lineasIniciales.push(
                     "Coincidencias actuales:",
                     ...coincidenciasActuales
                 );
             }
 
-            if (coincidenciasHistorial.length) {
-                lineas.push("Coincidencias en historial:");
+            const textoSeguro = (valor, limite = 100) =>
+                typeof valor === "string"
+                    ? valor.replace(/[\r\n]+/g, " ").slice(0, limite)
+                    : valor === undefined || valor === null
+                        ? "No registrado"
+                        : String(valor).slice(0, limite);
 
-                for (const registro of coincidenciasHistorial) {
-                    lineas.push(
-                        "Temporada: " + (registro.temporada || "Sin nombre"),
-                        "Campeón: " + (registro.campeon || "No registrado"),
-                        "Subcampeón: " + (registro.subcampeon || "No registrado"),
-                        "Tercer lugar: " + (registro.tercerLugar || "No registrado"),
-                        "Fecha registrada: " + (registro.fecha || "No registrada")
+            if (coincidenciasHistorial.length) {
+                lineasIniciales.push("Coincidencias en historial:");
+
+                for (const registro of coincidenciasHistorial.slice(0, 10)) {
+                    lineasIniciales.push(
+                        "Temporada: " + textoSeguro(registro.temporada),
+                        "Campeón: " + textoSeguro(registro.campeon),
+                        "Subcampeón: " + textoSeguro(registro.subcampeon),
+                        "Tercer lugar: " + textoSeguro(registro.tercerLugar),
+                        "Fecha registrada: " + textoSeguro(registro.fecha)
                     );
                 }
             }
@@ -469,15 +475,222 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 coincidenciasActuales.length === 0 &&
                 coincidenciasHistorial.length === 0
             ) {
-                lineas.push(
-                    "Resultado: SIN COINCIDENCIAS en los campos de identificación consultados del torneo actual, temporada actual e historial (máximo 200 registros).",
+                lineasIniciales.push(
+                    "Resultado: SIN COINCIDENCIAS en los campos de identificación consultados.",
                     "Esto no demuestra que el torneo nunca haya existido."
+                );
+
+                await sock.sendMessage(from, {
+                    text: lineasIniciales.join("\n") +
+                        "\nNo se cerró, reinició ni modificó ningún torneo."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    diagnosticoSoloLectura: true,
+                    disponible: true,
+                    coincidenciasActuales: 0,
+                    coincidenciasHistorial: 0,
+                    consultasRealizadas: 0
+                };
+            }
+
+            const secciones = [];
+            const maxRegistros = 15;
+
+            function agregarLista(titulo, resultado, obtenerLineas) {
+                if (!resultado || resultado.valido !== true || !resultado.datos) {
+                    secciones.push(
+                        titulo + "\nConsulta no disponible: " +
+                        (resultado?.error || "DATOS_NO_DISPONIBLES") + "."
+                    );
+                    return;
+                }
+
+                const datos = resultado.datos;
+                const total = Number.isFinite(datos.total) ? datos.total : 0;
+
+                if (total === 0) {
+                    secciones.push(
+                        titulo + "\nSin registros devueltos por esta consulta."
+                    );
+                    return;
+                }
+
+                const registros = obtenerLineas(datos).slice(0, maxRegistros);
+                secciones.push(
+                    titulo + " (" + total + " registro(s))",
+                    ...registros,
+                    total > maxRegistros
+                        ? "Se muestran " + maxRegistros + " de " + total + "."
+                        : ""
                 );
             }
 
-            lineas.push("No se cerró, reinició ni modificó ningún torneo.");
+            const tipos = [
+                "estado", "equipos", "tabla",
+                "fixture", "resultados", "jornadas"
+            ];
+            const consultasRealizadas = {};
 
-            await sock.sendMessage(from, { text: lineas.join("\n") });
+            // Primero se verifica el torneo actual.
+            try {
+                consultasRealizadas.estado =
+                    adaptadorTorneos.consultarTorneo("estado");
+            } catch (_) {
+                consultasRealizadas.estado = {
+                    valido: false,
+                    error: "ERROR_CONSULTA"
+                };
+            }
+
+            const estado = consultasRealizadas.estado;
+
+            if (estado?.valido !== true || !estado.datos) {
+                await sock.sendMessage(from, {
+                    text:
+                        "DIAGNÓSTICO TITANS PRIDE CUP 5Q\n" +
+                        "Estado: NO VERIFICABLE.\n" +
+                        "No fue posible confirmar el torneo actual.\n" +
+                        "No se consultarán las demás categorías."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    diagnosticoSoloLectura: true,
+                    disponible: false,
+                    motivo: "ESTADO_ACTUAL_NO_DISPONIBLE"
+                };
+            }
+
+            const dVerificacion = estado.datos;
+            const tVerificacion = dVerificacion.torneo || {};
+            const nombreVerificado =
+                tVerificacion.nombre || tVerificacion.titulo || "";
+
+            if (!contieneObjetivo(nombreVerificado)) {
+                await sock.sendMessage(from, {
+                    text:
+                        "DIAGNÓSTICO TITANS PRIDE CUP 5Q\n" +
+                        "Estado: NO VERIFICABLE.\n" +
+                        "La consulta actual no confirmó que el torneo activo siga siendo Pride Cup 5Q.\n" +
+                        "No se consultarán ni mostrarán datos de otro torneo."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    diagnosticoSoloLectura: true,
+                    disponible: false,
+                    motivo: "TORNEO_ACTUAL_NO_CONFIRMADO"
+                };
+            }
+
+            // Solo después de confirmar Pride Cup se consultan las demás categorías.
+            for (const tipo of tipos.slice(1)) {
+                try {
+                    consultasRealizadas[tipo] =
+                        adaptadorTorneos.consultarTorneo(tipo);
+                } catch (_) {
+                    consultasRealizadas[tipo] = {
+                        valido: false,
+                        error: "ERROR_CONSULTA"
+                    };
+                }
+            }
+
+            const dEstado = estado.datos;
+            const tEstado = dEstado.torneo || {};
+            const tempEstado = dEstado.temporada || {};
+
+            secciones.push(
+                "ESTADO DEL TORNEO",
+                "Nombre: " + textoSeguro(tEstado.nombre || tEstado.titulo),
+                "Estado: " + textoSeguro(tEstado.estado),
+                "Temporada: " + textoSeguro(tempEstado.nombre),
+                "Estado de temporada: " + textoSeguro(tempEstado.estado),
+                "Equipos inscritos: " + dEstado.inscritos,
+                "Total de equipos: " + dEstado.totalEquipos,
+                "Partidos jugados: " + dEstado.partidosJugados,
+                "Partidos totales: " + dEstado.partidosTotales,
+                "Progreso: " + dEstado.progreso + "%",
+                "Líder: " + textoSeguro(dEstado.lider),
+                "Campeón histórico más reciente: " + textoSeguro(dEstado.campeonActual)
+            );
+
+            agregarLista("EQUIPOS INSCRITOS", consultasRealizadas.equipos, d =>
+                (d.equipos || []).map((e, i) =>
+                    (i + 1) + ". " + textoSeguro(e.nombre) +
+                    (e.tag ? " [" + textoSeguro(e.tag, 30) + "]" : "") +
+                    (e.region ? " | Región: " + textoSeguro(e.region, 40) : "")
+                )
+            );
+
+            agregarLista("TABLA DE POSICIONES", consultasRealizadas.tabla, d =>
+                (d.equipos || []).map((e, i) =>
+                    (i + 1) + ". " + textoSeguro(e.nombre) +
+                    " | Puntos: " + textoSeguro(e.puntos) +
+                    " | PJ: " + textoSeguro(e.pj ?? e.jugados) +
+                    " | G: " + textoSeguro(e.victorias) +
+                    " | E: " + textoSeguro(e.empates) +
+                    " | P: " + textoSeguro(e.derrotas) +
+                    " | Dif.: " + textoSeguro(e.diferencia)
+                )
+            );
+
+            agregarLista("FIXTURE", consultasRealizadas.fixture, d =>
+                (d.partidos || []).map((p, i) =>
+                    (i + 1) + ". " + textoSeguro(p.equipo1) +
+                    " vs " + textoSeguro(p.equipo2) +
+                    " | Fecha: " + textoSeguro(p.fecha) +
+                    " | Jornada: " + textoSeguro(p.jornada) +
+                    " | Ganador: " + textoSeguro(p.ganador) +
+                    " | Marcador: " + textoSeguro(p.marcador || p.resultado)
+                ).concat([
+                    "Total: " + d.total +
+                    " | Jugados: " + d.jugados +
+                    " | Pendientes: " + d.pendientes
+                ])
+            );
+
+            agregarLista("RESULTADOS REGISTRADOS", consultasRealizadas.resultados, d =>
+                (d.resultados || []).map((r, i) =>
+                    (i + 1) + ". Partido " + textoSeguro(r.partidoNumero) +
+                    ": " + textoSeguro(r.equipo1) +
+                    " vs " + textoSeguro(r.equipo2) +
+                    " | Ganador: " + textoSeguro(r.ganador) +
+                    " | Marcador: " + textoSeguro(r.marcador || r.resultado) +
+                    " | Fecha: " + textoSeguro(r.fecha)
+                )
+            );
+
+            agregarLista("JORNADAS", consultasRealizadas.jornadas, d =>
+                (d.jornadas || []).map(j =>
+                    "Jornada " + textoSeguro(j.numero) +
+                    " | Fecha: " + textoSeguro(j.fecha) +
+                    " | Partidos: " + (Array.isArray(j.partidos) ? j.partidos.length : 0)
+                )
+            );
+
+            secciones.push(
+                "NOTA: resultados y jornadas sin registros devueltos no prueban que nunca hayan existido; sus consultas oficiales usan valores vacíos cuando falta el archivo.",
+                "No se cerró, reinició ni modificó ningún torneo."
+            );
+
+            const mensajesDiagnostico = [
+                lineasIniciales.join("\n"),
+                ...secciones
+            ].filter(Boolean);
+
+            for (const contenido of mensajesDiagnostico) {
+                const texto = contenido.length > 3200
+                    ? contenido.slice(0, 3150) + "\n[Sección truncada por límite de seguridad.]"
+                    : contenido;
+
+                await sock.sendMessage(from, { text: texto });
+            }
 
             return {
                 atendido: true,
@@ -485,7 +698,8 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 diagnosticoSoloLectura: true,
                 disponible: true,
                 coincidenciasActuales: coincidenciasActuales.length,
-                coincidenciasHistorial: coincidenciasHistorial.length
+                coincidenciasHistorial: coincidenciasHistorial.length,
+                consultasRealizadas: tipos.length
             };
         }
 
