@@ -385,6 +385,109 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             return { atendido: true, autorizado: true };
         }
 
+        // Diagnóstico histórico estrictamente de lectura.
+        // Solo responde al propietario validado en el grupo configurado.
+        if (
+            normalizarTextoCommandCenter(texto.trim()) ===
+            "diagnostico torneo titans pride cup 5q"
+        ) {
+            const modelo = await adaptadorModeloTorneo.obtenerModelo();
+
+            if (!modelo || modelo.disponible !== true || !modelo.datos) {
+                await sock.sendMessage(from, {
+                    text:
+                        "DIAGNÓSTICO TITANS PRIDE CUP 5Q\n" +
+                        "Estado: NO VERIFICABLE.\n" +
+                        "Motivo de lectura: " +
+                        (modelo?.motivo || "DATOS_NO_DISPONIBLES") +
+                        ".\nNo se realizó ningún cambio."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    diagnosticoSoloLectura: true,
+                    disponible: false
+                };
+            }
+
+            const objetivo = normalizarTextoCommandCenter(
+                "Titans Pride Cup 5Q"
+            );
+            const contieneObjetivo = valor =>
+                typeof valor === "string" &&
+                normalizarTextoCommandCenter(valor).includes(objetivo);
+
+            const torneoActual = modelo.datos.torneo || {};
+            const temporadaActual = modelo.datos.temporada || {};
+            const historial = Array.isArray(modelo.datos.historial)
+                ? modelo.datos.historial
+                : [];
+
+            const coincidenciasActuales = [
+                contieneObjetivo(torneoActual.nombre) ||
+                contieneObjetivo(torneoActual.titulo)
+                    ? "Torneo actual: " +
+                      (torneoActual.nombre || torneoActual.titulo)
+                    : null,
+                contieneObjetivo(temporadaActual.nombre)
+                    ? "Temporada actual: " + temporadaActual.nombre
+                    : null
+            ].filter(Boolean);
+
+            const coincidenciasHistorial = historial.filter(registro =>
+                contieneObjetivo(registro.temporada)
+            );
+
+            const lineas = [
+                "DIAGNÓSTICO TITANS PRIDE CUP 5Q",
+                "Consulta de solo lectura."
+            ];
+
+            if (coincidenciasActuales.length) {
+                lineas.push(
+                    "Coincidencias actuales:",
+                    ...coincidenciasActuales
+                );
+            }
+
+            if (coincidenciasHistorial.length) {
+                lineas.push("Coincidencias en historial:");
+
+                for (const registro of coincidenciasHistorial) {
+                    lineas.push(
+                        "Temporada: " + (registro.temporada || "Sin nombre"),
+                        "Campeón: " + (registro.campeon || "No registrado"),
+                        "Subcampeón: " + (registro.subcampeon || "No registrado"),
+                        "Tercer lugar: " + (registro.tercerLugar || "No registrado"),
+                        "Fecha registrada: " + (registro.fecha || "No registrada")
+                    );
+                }
+            }
+
+            if (
+                coincidenciasActuales.length === 0 &&
+                coincidenciasHistorial.length === 0
+            ) {
+                lineas.push(
+                    "Resultado: SIN COINCIDENCIAS en los campos de identificación consultados del torneo actual, temporada actual e historial (máximo 200 registros).",
+                    "Esto no demuestra que el torneo nunca haya existido."
+                );
+            }
+
+            lineas.push("No se cerró, reinició ni modificó ningún torneo.");
+
+            await sock.sendMessage(from, { text: lineas.join("\n") });
+
+            return {
+                atendido: true,
+                autorizado: true,
+                diagnosticoSoloLectura: true,
+                disponible: true,
+                coincidenciasActuales: coincidenciasActuales.length,
+                coincidenciasHistorial: coincidenciasHistorial.length
+            };
+        }
 
         // RECONCILIAR solo verifica una escritura ya realizada.
         // Nunca invoca el ejecutor ni vuelve a modificar el torneo.
