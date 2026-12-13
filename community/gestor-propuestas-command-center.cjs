@@ -9,7 +9,51 @@ const {
   VIGENCIA_MS
 } = require("./validador-aprobacion-command-center.cjs");
 
-const ACCIONES_PERMITIDAS = new Set(["crear_torneo"]);
+const ACCIONES_PERMITIDAS = new Set([
+  "crear_torneo",
+  "crear_torneo_catalogo"
+]);
+
+function normalizarDatosAccion(accion, datos) {
+  if (accion !== "crear_torneo_catalogo") return datos;
+
+  if (
+    !datos ||
+    typeof datos !== "object" ||
+    Array.isArray(datos) ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(datos))
+  ) return null;
+
+  const claves = Object.keys(datos).sort();
+  if (claves.length !== 2 || claves[0] !== "juego" || claves[1] !== "nombre") {
+    return null;
+  }
+
+  if (
+    typeof datos.nombre !== "string" ||
+    typeof datos.juego !== "string"
+  ) return null;
+
+  const nombre = datos.nombre.trim();
+  const juego = datos.juego.trim();
+
+  if (!nombre || nombre.length > 120 || !juego || juego.length > 80) {
+    return null;
+  }
+
+  return { nombre, juego };
+}
+
+function validarDatosAccion(accion, datos) {
+  if (accion !== "crear_torneo_catalogo") return true;
+
+  const normalizados = normalizarDatosAccion(accion, datos);
+  return Boolean(
+    normalizados &&
+    normalizados.nombre === datos.nombre &&
+    normalizados.juego === datos.juego
+  );
+}
 
 function copiarSeguro(valor) {
   return JSON.parse(JSON.stringify(valor));
@@ -37,6 +81,11 @@ function reconstruir(eventos, ahora = Date.now()) {
         !/^CC-\d{8}-[A-F0-9]{8}$/.test(propuesta.id) ||
         propuestas.has(propuesta.id) ||
         !ACCIONES_PERMITIDAS.has(propuesta.accion) ||
+        !validarDatosAccion(propuesta.accion, propuesta.datos) ||
+        (
+          propuesta.accion === "crear_torneo_catalogo" &&
+          huellaDatos(propuesta.datos) !== propuesta.huellaDatos
+        ) ||
         propuesta.estado !== "PENDIENTE" ||
         !Number.isFinite(evento.fecha) ||
         !Number.isFinite(propuesta.creadaEn) ||
@@ -185,7 +234,8 @@ function crearGestorPropuestasCommandCenter({
   directorio,
   ownerLid,
   reloj = () => Date.now(),
-  obtenerHuellaEstadoActual
+  obtenerHuellaEstadoActual,
+  obtenerHuellaEstadoPorAccion = {}
 } = {}) {
   if (!directorio) {
     throw new Error("DIRECTORIO_PROPUESTAS_REQUERIDO");
@@ -197,6 +247,30 @@ function crearGestorPropuestasCommandCenter({
     return typeof ownerLid === "string" &&
       /^\d{5,20}@lid$/.test(ownerLid) &&
       identidad === ownerLid;
+  }
+
+  async function resolverHuellaEstado(propuesta) {
+    if (!propuesta || typeof propuesta.accion !== "string") {
+      return null;
+    }
+
+    const resolverPorAccion =
+      obtenerHuellaEstadoPorAccion &&
+      typeof obtenerHuellaEstadoPorAccion === "object"
+        ? obtenerHuellaEstadoPorAccion[propuesta.accion]
+        : null;
+
+    // La huella global se reserva exclusivamente para el flujo legado.
+    // Las acciones independientes deben tener un resolver propio.
+    const resolver = typeof resolverPorAccion === "function"
+      ? resolverPorAccion
+      : propuesta.accion === "crear_torneo"
+        ? obtenerHuellaEstadoActual
+        : null;
+
+    if (typeof resolver !== "function") return null;
+
+    return resolver(propuesta);
   }
 
   function crear({
@@ -219,6 +293,14 @@ function crearGestorPropuestasCommandCenter({
       Array.isArray(datos)
     ) {
       return { ok: false, motivo: "DATOS_INVALIDOS" };
+    }
+
+    if (accion === "crear_torneo_catalogo") {
+      const normalizados = normalizarDatosAccion(accion, datos);
+      if (!normalizados) {
+        return { ok: false, motivo: "DATOS_CATALOGO_INVALIDOS" };
+      }
+      datos = normalizados;
     }
 
     if (!esHuellaValida(huellaEstado)) {
@@ -294,17 +376,25 @@ function crearGestorPropuestasCommandCenter({
       return { ok: false, motivo: "IDENTIDAD_NO_AUTORIZADA" };
     }
 
-    if (typeof obtenerHuellaEstadoActual !== "function") {
-      return {
-        ok: false,
-        motivo: "ESTADO_TORNEO_NO_VERIFICABLE"
-      };
+    let propuestaParaHuella;
+
+    try {
+      propuestaParaHuella = reconstruir(
+        auditoria.leerEventos(),
+        reloj()
+      ).get(id);
+    } catch {
+      return { ok: false, motivo: "AUDITORIA_NO_VERIFICABLE" };
+    }
+
+    if (!propuestaParaHuella) {
+      return { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
     }
 
     let estadoActual;
 
     try {
-      estadoActual = await obtenerHuellaEstadoActual();
+      estadoActual = await resolverHuellaEstado(propuestaParaHuella);
     } catch {
       return {
         ok: false,
@@ -397,9 +487,11 @@ function crearGestorPropuestasCommandCenter({
       return { ok: false, motivo: "ID_PROPUESTA_INVALIDO" };
     }
 
+    let previa;
+
     try {
       const previas = reconstruir(auditoria.leerEventos(), reloj());
-      const previa = previas.get(id);
+      previa = previas.get(id);
 
       if (!previa) {
         return { ok: false, motivo: "PROPUESTA_NO_EXISTE" };
@@ -426,16 +518,9 @@ function crearGestorPropuestasCommandCenter({
       return { ok: false, motivo: error.message };
     }
 
-    if (typeof obtenerHuellaEstadoActual !== "function") {
-      return {
-        ok: false,
-        motivo: "ESTADO_TORNEO_NO_VERIFICABLE"
-      };
-    }
-
     let estadoActual;
     try {
-      estadoActual = await obtenerHuellaEstadoActual();
+      estadoActual = await resolverHuellaEstado(previa);
     } catch {
       return {
         ok: false,
@@ -516,11 +601,21 @@ function crearGestorPropuestasCommandCenter({
 
         const operacionId = crypto.randomBytes(16).toString("hex");
 
+        const propuestaEnEjecucion = {
+          ...copiarSeguro(propuesta),
+          estado: "EJECUCION_PENDIENTE",
+          operacionId,
+          ejecucionIniciadaEn: ahora,
+          huellaEjecucion: huellaActual.toLowerCase(),
+          actualizadaEn: ahora,
+          resueltaPor: identidad
+        };
+
         resultado = {
           ok: true,
           estado: "EJECUCION_PENDIENTE",
           operacionId,
-          propuesta: copiarSeguro(propuesta),
+          propuesta: propuestaEnEjecucion,
           duplicada: false
         };
 

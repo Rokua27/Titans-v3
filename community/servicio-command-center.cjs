@@ -227,6 +227,28 @@ function detectarConsultaTorneo(texto) {
     return null;
 }
 
+function detectarSolicitudCatalogoIndependiente(texto) {
+    if (typeof texto !== "string") return false;
+    const t = normalizarTextoCommandCenter(texto);
+    return /\bcrear\s+torneo\s+independiente\b/.test(t);
+}
+
+function extraerDatosCatalogoIndependiente(texto) {
+    const datos = {};
+
+    const nombre = texto.match(
+        /(?:^|[;\n])\s*nombre\s*[:=]\s*([^;\n]+)/i
+    );
+    const juego = texto.match(
+        /(?:^|[;\n])\s*juego\s*[:=]\s*([^;\n]+)/i
+    );
+
+    if (nombre && nombre[1]) datos.nombre = nombre[1].trim();
+    if (juego && juego[1]) datos.juego = juego[1].trim();
+
+    return datos;
+}
+
 function detectarCreacionTorneo(texto) {
     const t = normalizarTextoCommandCenter(texto);
 
@@ -305,15 +327,78 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             ejecutarPlanTorneo: dependencias.ejecutarPlanTorneo
         });
 
+    // Ejecutor del catálogo independiente: interruptores propios y apagados.
+    const crearEjecutorCatalogoCommandCenter =
+        require("./ejecutor-catalogo-command-center.cjs")
+            .crearEjecutorCatalogoCommandCenter;
+
+    const ejecucionCatalogoHabilitada =
+        dependencias.ejecucionCatalogoHabilitada === true ||
+        process.env.TITANS_COMMAND_CENTER_CATALOG_EXECUTION_ENABLED === "true";
+
+    const escriturasCatalogoHabilitadas =
+        dependencias.escriturasCatalogoHabilitadas === true ||
+        process.env.TITANS_COMMAND_CENTER_CATALOG_WRITE_ENABLED === "true";
+
+    const ejecutorCatalogoCommandCenter =
+        dependencias.ejecutorCatalogoCommandCenter ||
+        crearEjecutorCatalogoCommandCenter({
+            ejecucionAdministrativaHabilitada: ejecucionCatalogoHabilitada,
+            operacionesDeEscrituraHabilitadas: escriturasCatalogoHabilitadas
+        });
+
+    // Raíz persistente común del Command Center.
+    // Cada módulo conserva su propio archivo y mecanismo de bloqueo.
+    const directorioCommandCenter =
+        typeof process.env.TITANS_COMMAND_CENTER_DATA_DIR === "string"
+            ? process.env.TITANS_COMMAND_CENTER_DATA_DIR.trim()
+            : "";
+
+    // Catálogo e inscripciones independientes por torneo.
+    // No modifican torneo.json, equipos.json ni los registros globales.
+    let catalogoTorneos = dependencias.catalogoTorneos || null;
+    let inscripcionesTorneos = dependencias.inscripcionesTorneos || null;
+
+    if (directorioCommandCenter) {
+        try {
+            if (!catalogoTorneos) {
+                catalogoTorneos = require("./catalogo-torneos-command-center.cjs")
+                    .crearCatalogoTorneosCommandCenter({
+                        directorio: directorioCommandCenter,
+                        ownerLid: PROPIETARIO_LID
+                    });
+            }
+        } catch (error) {
+            console.error(
+                "Titans Command Center | Catálogo de torneos no disponible.",
+                error?.code || error?.message || "ERROR_INTERNO"
+            );
+            catalogoTorneos = null;
+        }
+
+        try {
+            if (!inscripcionesTorneos) {
+                inscripcionesTorneos = require("./inscripciones-torneos-command-center.cjs")
+                    .crearInscripcionesTorneosCommandCenter({
+                        directorio: directorioCommandCenter,
+                        ownerLid: PROPIETARIO_LID
+                    });
+            }
+        } catch (error) {
+            console.error(
+                "Titans Command Center | Inscripciones no disponibles.",
+                error?.code || error?.message || "ERROR_INTERNO"
+            );
+            inscripcionesTorneos = null;
+        }
+    }
+
     // La auditoría de propuestas exige una ruta persistente explícita.
     // Sin ella, las consultas normales siguen disponibles, pero no se crean
     // ni resuelven propuestas administrativas.
     let gestorPropuestas = dependencias.gestorPropuestas || null;
     if (!gestorPropuestas) {
-        const directorioPropuestas =
-            typeof process.env.TITANS_COMMAND_CENTER_DATA_DIR === "string"
-                ? process.env.TITANS_COMMAND_CENTER_DATA_DIR.trim()
-                : "";
+        const directorioPropuestas = directorioCommandCenter;
         if (directorioPropuestas) {
             try {
                 gestorPropuestas = require("./gestor-propuestas-command-center.cjs")
@@ -325,6 +410,18 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                             return modelo?.disponible === true
                                 ? modelo.huella
                                 : null;
+                        },
+                        obtenerHuellaEstadoPorAccion: {
+                            crear_torneo_catalogo: async () => {
+                                if (
+                                    !catalogoTorneos ||
+                                    typeof catalogoTorneos.obtenerHuella !== "function"
+                                ) {
+                                    return null;
+                                }
+
+                                return catalogoTorneos.obtenerHuella();
+                            }
                         }
                     });
             } catch (error) {
@@ -703,6 +800,107 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             };
         }
 
+        // Recuperación exclusiva del catálogo independiente.
+        // Reutiliza el operacionId original; nunca consulta el torneo global.
+        const comandoRecuperacionCatalogo = texto.trim().match(
+            /^RECUPERAR CATALOGO (CC-\d{8}-[A-F0-9]{8})$/
+        );
+
+        if (comandoRecuperacionCatalogo) {
+            const [, id] = comandoRecuperacionCatalogo;
+            let propuesta = null;
+
+            if (
+                !gestorPropuestas ||
+                typeof gestorPropuestas.obtener !== "function" ||
+                !catalogoTorneos ||
+                typeof catalogoTorneos.crear !== "function" ||
+                !ejecutorCatalogoCommandCenter ||
+                typeof ejecutorCatalogoCommandCenter.estaHabilitado !== "function" ||
+                typeof ejecutorCatalogoCommandCenter.ejecutar !== "function"
+            ) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La recuperación del catálogo no está disponible. No se realizó ninguna escritura."
+                });
+                return { atendido: true, autorizado: true, recuperacionCatalogo: false, motivo: "COMPONENTES_NO_DISPONIBLES" };
+            }
+
+            try {
+                propuesta = gestorPropuestas.obtener(id);
+            } catch {
+                propuesta = null;
+            }
+
+            if (!propuesta || propuesta.accion !== "crear_torneo_catalogo") {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La propuesta no existe o no pertenece al catálogo independiente. No se realizó ninguna acción."
+                });
+                return { atendido: true, autorizado: true, recuperacionCatalogo: false, motivo: "PROPUESTA_CATALOGO_NO_VALIDA" };
+            }
+
+            if (propuesta.creadaPor !== identidad) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La identidad creadora no coincide. Recuperación bloqueada."
+                });
+                return { atendido: true, autorizado: true, recuperacionCatalogo: false, motivo: "IDENTIDAD_CREADORA_NO_COINCIDE" };
+            }
+
+            if (propuesta.estado !== "EJECUCION_PENDIENTE") {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La propuesta no está pendiente de ejecución. Estado actual: " +
+                        (propuesta.estado || "DESCONOCIDO") +
+                        ". No se modificó el catálogo ni la auditoría."
+                });
+                return { atendido: true, autorizado: true, recuperacionCatalogo: false, motivo: "ESTADO_NO_RECUPERABLE" };
+            }
+
+            if (!ejecutorCatalogoCommandCenter.estaHabilitado()) {
+                await sock.sendMessage(from, {
+                    text: "🔒 La recuperación del catálogo está desactivada por configuración. La operación permanece pendiente."
+                });
+                return { atendido: true, autorizado: true, recuperacionCatalogo: false, motivo: "EJECUCION_CATALOGO_BLOQUEADA" };
+            }
+
+            let recuperacion;
+            try {
+                recuperacion = await ejecutorCatalogoCommandCenter.ejecutar({
+                    id,
+                    identidad,
+                    gestorPropuestas,
+                    catalogoTorneos
+                });
+            } catch (error) {
+                console.error(
+                    "Titans Command Center | Error recuperando catálogo.",
+                    error?.code || error?.message || "ERROR_INTERNO"
+                );
+                recuperacion = { ok: false, ejecutado: false, pendiente: true, motivo: "ERROR_INTERNO_RECUPERACION" };
+            }
+
+            let textoRecuperacion;
+            if (recuperacion?.ok === true && recuperacion.auditoriaCompleta === true) {
+                textoRecuperacion = "✅ Recuperación completada. La operación original quedó registrada en auditoría. Torneo: " +
+                    (recuperacion.torneo?.nombre || recuperacion.torneo?.id || "creación confirmada") +
+                    ". No se creó una operación nueva.";
+            } else if (recuperacion?.ejecutado === true && recuperacion?.auditoriaCompleta !== true) {
+                textoRecuperacion = "⚠️ El torneo ya figura como creado, pero el cierre de auditoría sigue pendiente. No repitas otras operaciones; conserva el mismo identificador para una nueva recuperación controlada.";
+            } else {
+                textoRecuperacion = "⏳ La recuperación no se completó. La operación permanece pendiente y no se inició una operación nueva. Motivo: " +
+                    (recuperacion?.motivo || "ERROR_NO_ESPECIFICADO") + ".";
+            }
+
+            await sock.sendMessage(from, { text: textoRecuperacion });
+            return {
+                atendido: true,
+                autorizado: true,
+                recuperacionCatalogo: true,
+                ejecucionAdministrativa: recuperacion?.ejecutado === true,
+                ok: recuperacion?.ok === true,
+                auditoriaCompleta: recuperacion?.auditoriaCompleta === true,
+                motivo: recuperacion?.motivo || null
+            };
+        }
+
         // RECONCILIAR solo verifica una escritura ya realizada.
         // Nunca invoca el ejecutor ni vuelve a modificar el torneo.
         const comandoReconciliacion = texto.trim().match(
@@ -894,11 +1092,27 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                     }
                 }
 
-                // Aprobar registra la autorización. La ejecución solo se
-                // intenta si existe una habilitación explícita.
+                // El ejecutor antiguo solo admite la acción heredada.
+                // Cualquier otra acción, o una consulta no verificable,
+                // queda bloqueada de forma predeterminada.
+                let accionAprobada = null;
+
+                if (
+                    resultado?.ok === true &&
+                    resultado.estado === "APROBADA"
+                ) {
+                    try {
+                        accionAprobada =
+                            gestorPropuestas.obtener(id)?.accion || null;
+                    } catch {
+                        accionAprobada = null;
+                    }
+                }
+
                 if (
                     resultado?.ok === true &&
                     resultado.estado === "APROBADA" &&
+                    accionAprobada === "crear_torneo" &&
                     ejecutorCommandCenter.estaHabilitado()
                 ) {
                     ejecucion = await ejecutorCommandCenter.ejecutar({
@@ -906,6 +1120,21 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                         identidad,
                         gestorPropuestas,
                         obtenerModelo: () => adaptadorModeloTorneo.obtenerModelo()
+                    });
+                }
+
+                // El catálogo utiliza exclusivamente su ejecutor independiente.
+                if (
+                    resultado?.ok === true &&
+                    resultado.estado === "APROBADA" &&
+                    accionAprobada === "crear_torneo_catalogo" &&
+                    ejecutorCatalogoCommandCenter.estaHabilitado()
+                ) {
+                    ejecucion = await ejecutorCatalogoCommandCenter.ejecutar({
+                        id,
+                        identidad,
+                        gestorPropuestas,
+                        catalogoTorneos
                     });
                 }
             } else {
@@ -982,7 +1211,11 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
         // Investigación web de solo lectura. Solo se activa para
         // consultas explícitas sobre Mobile Legends y su ecosistema.
         // La búsqueda nunca ejecuta acciones administrativas.
+        const esSolicitudCatalogoIndependiente =
+            detectarSolicitudCatalogoIndependiente(texto);
+
         if (
+            !esSolicitudCatalogoIndependiente &&
             !detectarCreacionTorneo(texto) &&
             detectarInvestigacionWebCommandCenter(texto)
         ) {
@@ -1014,7 +1247,9 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             }
         }
 
-        const esSolicitudCreacion = detectarCreacionTorneo(texto);
+        const esSolicitudCreacion =
+            !esSolicitudCatalogoIndependiente &&
+            detectarCreacionTorneo(texto);
         const tipoConsulta = esSolicitudCreacion
             ? null
             : detectarConsultaTorneo(texto);
@@ -1030,6 +1265,140 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 contextoOperativo.consultaTorneo = {
                     valido: false,
                     error: "CONSULTA_NO_DISPONIBLE"
+                };
+            }
+        }
+
+        if (esSolicitudCatalogoIndependiente) {
+            const datos = extraerDatosCatalogoIndependiente(texto);
+            const camposFaltantes = ["nombre", "juego"].filter(campo =>
+                !datos[campo]
+            );
+
+            if (camposFaltantes.length) {
+                await sock.sendMessage(from, {
+                    text:
+                        "⚠️ Para preparar el torneo independiente faltan: " +
+                        camposFaltantes.join(", ") +
+                        ".\n\nFormato:\n" +
+                        "CREAR TORNEO INDEPENDIENTE\n" +
+                        "nombre: Copa Titans\n" +
+                        "juego: Mobile Legends"
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    propuestaTorneo: false,
+                    motivo: "DATOS_INCOMPLETOS"
+                };
+            }
+
+            if (
+                !catalogoTorneos ||
+                typeof catalogoTorneos.obtenerHuella !== "function" ||
+                !gestorPropuestas ||
+                typeof gestorPropuestas.crear !== "function"
+            ) {
+                await sock.sendMessage(from, {
+                    text:
+                        "⚠️ El catálogo independiente o la auditoría persistente " +
+                        "no están disponibles. No se creó ni modificó ningún torneo."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    propuestaTorneo: false,
+                    motivo: "CATALOGO_O_AUDITORIA_NO_DISPONIBLE"
+                };
+            }
+
+            try {
+                const resultadoHuella =
+                    await catalogoTorneos.obtenerHuella();
+
+                const huellaEstado =
+                    resultadoHuella?.disponible === true
+                        ? resultadoHuella.huella
+                        : null;
+
+                if (
+                    typeof huellaEstado !== "string" ||
+                    !/^[a-f0-9]{64}$/i.test(huellaEstado)
+                ) {
+                    await sock.sendMessage(from, {
+                        text:
+                            "⚠️ No se pudo verificar la huella del catálogo. " +
+                            "La propuesta fue bloqueada y no se modificó ningún dato."
+                    });
+
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: false,
+                        motivo: "HUELLA_CATALOGO_NO_VERIFICABLE"
+                    };
+                }
+
+                const creada = gestorPropuestas.crear({
+                    accion: "crear_torneo_catalogo",
+                    datos,
+                    huellaEstado,
+                    identidad
+                });
+
+                if (!creada?.ok) {
+                    await sock.sendMessage(from, {
+                        text:
+                            "⚠️ No se pudo registrar la propuesta independiente (" +
+                            (creada?.motivo || "ERROR_AUDITORIA") +
+                            "). No se modificó ningún torneo."
+                    });
+
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: false,
+                        motivo: creada?.motivo || "ERROR_AUDITORIA"
+                    };
+                }
+
+                await sock.sendMessage(from, {
+                    text:
+                        "⚠️ PROPUESTA DE CATÁLOGO REGISTRADA\n\n" +
+                        "Nombre: " + datos.nombre + "\n" +
+                        "Juego: " + datos.juego + "\n\n" +
+                        creada.textoConfirmacion +
+                        "\n\n🔒 La aprobación solo registra autorización. " +
+                        "Todavía no crea ni modifica el catálogo."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    propuestaTorneo: true,
+                    propuestaId: creada.propuesta.id,
+                    accion: "crear_torneo_catalogo",
+                    ejecucionAdministrativa: false
+                };
+            } catch (error) {
+                console.error(
+                    "Titans Command Center | Error preparando propuesta de catálogo.",
+                    error?.code || error?.message || "ERROR_INTERNO"
+                );
+
+                await sock.sendMessage(from, {
+                    text:
+                        "⚠️ No se pudo verificar o registrar la propuesta " +
+                        "independiente. No se modificó ningún dato."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    propuestaTorneo: false,
+                    errorPropuesta: true
                 };
             }
         }
@@ -1169,7 +1538,11 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
         return { atendido: true, autorizado: true, respuestaIA: true };
     }
 
-    return Object.freeze({ procesarMensaje });
+    return Object.freeze({
+        procesarMensaje,
+        catalogoTorneos,
+        inscripcionesTorneos
+    });
 }
 
 module.exports = { crearServicioCommandCenter };
