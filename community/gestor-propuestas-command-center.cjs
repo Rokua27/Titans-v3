@@ -12,12 +12,13 @@ const {
 const ACCIONES_PERMITIDAS = new Set([
   "crear_torneo",
   "crear_torneo_catalogo",
-  "modificar_torneo_catalogo"
+  "modificar_torneo_catalogo",
+  "archivar_torneo_catalogo"
 ]);
 
 function normalizarDatosAccion(accion, datos) {
   if (
-    !["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+    !["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
   ) return datos;
 
   if (
@@ -26,6 +27,18 @@ function normalizarDatosAccion(accion, datos) {
     Array.isArray(datos) ||
     ![Object.prototype, null].includes(Object.getPrototypeOf(datos))
   ) return null;
+
+  if (accion === "archivar_torneo_catalogo") {
+    const claves = Object.keys(datos).sort();
+    if (
+      claves.length !== 1 ||
+      claves[0] !== "id" ||
+      typeof datos.id !== "string" ||
+      !/^TOR-[a-f0-9]{32}$/.test(datos.id)
+    ) return null;
+
+    return { id: datos.id };
+  }
 
   if (accion === "crear_torneo_catalogo") {
     const claves = Object.keys(datos).sort();
@@ -83,7 +96,7 @@ function normalizarDatosAccion(accion, datos) {
 
 function validarDatosAccion(accion, datos) {
   if (
-    !["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+    !["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
   ) return true;
 
   const normalizados = normalizarDatosAccion(accion, datos);
@@ -121,7 +134,7 @@ function reconstruir(eventos, ahora = Date.now()) {
         !ACCIONES_PERMITIDAS.has(propuesta.accion) ||
         !validarDatosAccion(propuesta.accion, propuesta.datos) ||
         (
-          ["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(propuesta.accion) &&
+          ["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(propuesta.accion) &&
           huellaDatos(propuesta.datos) !== propuesta.huellaDatos
         ) ||
         propuesta.estado !== "PENDIENTE" ||
@@ -334,7 +347,7 @@ function crearGestorPropuestasCommandCenter({
     }
 
     if (
-      ["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+      ["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
     ) {
       const normalizados = normalizarDatosAccion(accion, datos);
       if (!normalizados) {

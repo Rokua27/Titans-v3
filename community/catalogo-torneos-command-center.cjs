@@ -8,7 +8,7 @@ const { canonico } = require("./auditoria-command-center.cjs");
 const VERSION = 1;
 
 const TRANSICIONES = Object.freeze({
-    BORRADOR: new Set(["ACTIVO"]),
+    BORRADOR: new Set(["ACTIVO", "ARCHIVADO"]),
     ACTIVO: new Set(["FINALIZADO"]),
     FINALIZADO: new Set(["ARCHIVADO"]),
     ARCHIVADO: new Set()
@@ -41,7 +41,7 @@ function validarCatalogo(datos) {
                 !recibo ||
                 typeof recibo !== "object" ||
                 !/^[a-f0-9]{32}$/.test(recibo.operacionId || "") ||
-                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO"].includes(recibo.tipo) ||
+                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO", "ARCHIVAR_TORNEO"].includes(recibo.tipo) ||
                 !/^[a-f0-9]{64}$/.test(recibo.huellaSolicitud || "") ||
                 !Number.isFinite(recibo.registradoEn) ||
                 !recibo.resultado ||
@@ -96,7 +96,7 @@ function validarCatalogo(datos) {
                 typeof recibo !== "object" ||
                 Array.isArray(recibo) ||
                 !/^[a-f0-9]{32}$/.test(recibo.operacionId || "") ||
-                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO"].includes(recibo.tipo) ||
+                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO", "ARCHIVAR_TORNEO"].includes(recibo.tipo) ||
                 !/^[a-f0-9]{64}$/.test(recibo.huellaSolicitud || "") ||
                 !Number.isFinite(recibo.registradoEn) ||
                 !recibo.resultado ||
@@ -548,6 +548,70 @@ function crearCatalogoTorneosCommandCenter({
         }, operacion);
     }
 
+    function archivar({
+        id,
+        identidad,
+        operacionId,
+        huellaEsperada
+    } = {}) {
+        if (typeof id !== "string" || !/^TOR-[a-f0-9]{32}$/.test(id)) {
+            return { ok: false, motivo: "ID_TORNEO_INVALIDO" };
+        }
+
+        if (operacionId !== undefined &&
+            (typeof operacionId !== "string" || !/^[a-f0-9]{32}$/.test(operacionId))) {
+            return { ok: false, motivo: "OPERACION_ID_INVALIDO" };
+        }
+
+        if (operacionId !== undefined && !/^[a-f0-9]{64}$/.test(huellaEsperada || "")) {
+            return { ok: false, motivo: "HUELLA_ESPERADA_INVALIDA" };
+        }
+
+        const solicitud = {
+            id,
+            ...(operacionId !== undefined ? { huellaEsperada } : {})
+        };
+        const operacion = operacionId === undefined ? null : {
+            operacionId,
+            tipo: "ARCHIVAR_TORNEO",
+            huellaSolicitud: crypto.createHash("sha256")
+                .update(canonico(solicitud), "utf8")
+                .digest("hex")
+        };
+
+        return transaccion(identidad, datos => {
+            const torneo = datos.torneos.find(t => t.id === id);
+            if (!torneo) return { ok: false, motivo: "TORNEO_NO_EXISTE" };
+
+            if (!["BORRADOR", "FINALIZADO"].includes(torneo.estado)) {
+                return {
+                    ok: false,
+                    motivo: torneo.estado === "ACTIVO"
+                        ? "TORNEO_ACTIVO_NO_ARCHIVABLE"
+                        : "TORNEO_YA_ARCHIVADO",
+                    estadoActual: torneo.estado
+                };
+            }
+
+            if (operacionId !== undefined) {
+                const huellaActual = crypto.createHash("sha256")
+                    .update(canonico(torneo), "utf8")
+                    .digest("hex");
+                if (huellaActual !== huellaEsperada) {
+                    return { ok: false, motivo: "ESTADO_TORNEO_CAMBIO" };
+                }
+            }
+
+            const ahora = reloj();
+            if (!Number.isFinite(ahora)) throw new Error("RELOJ_NO_VALIDO");
+
+            torneo.estado = "ARCHIVADO";
+            torneo.actualizadoEn = ahora;
+
+            return { ok: true, modificado: true, torneo: copiar(torneo) };
+        }, operacion);
+    }
+
     function obtenerHuellaTorneo(id) {
         try {
             if (
@@ -611,6 +675,7 @@ function crearCatalogoTorneosCommandCenter({
         crear,
         cambiarEstado,
         modificar,
+        archivar,
         obtener,
         listar,
         obtenerHuella,
