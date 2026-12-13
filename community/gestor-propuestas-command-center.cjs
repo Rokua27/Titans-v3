@@ -11,11 +11,14 @@ const {
 
 const ACCIONES_PERMITIDAS = new Set([
   "crear_torneo",
-  "crear_torneo_catalogo"
+  "crear_torneo_catalogo",
+  "modificar_torneo_catalogo"
 ]);
 
 function normalizarDatosAccion(accion, datos) {
-  if (accion !== "crear_torneo_catalogo") return datos;
+  if (
+    !["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+  ) return datos;
 
   if (
     !datos ||
@@ -24,34 +27,69 @@ function normalizarDatosAccion(accion, datos) {
     ![Object.prototype, null].includes(Object.getPrototypeOf(datos))
   ) return null;
 
-  const claves = Object.keys(datos).sort();
-  if (claves.length !== 2 || claves[0] !== "juego" || claves[1] !== "nombre") {
-    return null;
+  if (accion === "crear_torneo_catalogo") {
+    const claves = Object.keys(datos).sort();
+    if (claves.length !== 2 || claves[0] !== "juego" || claves[1] !== "nombre") {
+      return null;
+    }
+
+    if (
+      typeof datos.nombre !== "string" ||
+      typeof datos.juego !== "string"
+    ) return null;
+
+    const nombre = datos.nombre.trim();
+    const juego = datos.juego.trim();
+
+    if (!nombre || nombre.length > 120 || !juego || juego.length > 80) {
+      return null;
+    }
+
+    return { nombre, juego };
   }
 
+  const claves = Object.keys(datos).sort();
   if (
-    typeof datos.nombre !== "string" ||
-    typeof datos.juego !== "string"
+    !/^TOR-[a-f0-9]{32}$/.test(datos.id || "") ||
+    claves.length < 2 ||
+    claves.length > 3 ||
+    !claves.includes("id") ||
+    claves.some(k => !["id", "nombre", "juego"].includes(k))
   ) return null;
 
-  const nombre = datos.nombre.trim();
-  const juego = datos.juego.trim();
+  const resultado = { id: datos.id };
 
-  if (!nombre || nombre.length > 120 || !juego || juego.length > 80) {
-    return null;
+  if (Object.hasOwn(datos, "nombre")) {
+    if (
+      typeof datos.nombre !== "string" ||
+      !datos.nombre.trim() ||
+      datos.nombre.trim().length > 120
+    ) return null;
+    resultado.nombre = datos.nombre.trim();
   }
 
-  return { nombre, juego };
+  if (Object.hasOwn(datos, "juego")) {
+    if (
+      typeof datos.juego !== "string" ||
+      !datos.juego.trim() ||
+      datos.juego.trim().length > 80
+    ) return null;
+    resultado.juego = datos.juego.trim();
+  }
+
+  if (Object.keys(resultado).length < 2) return null;
+  return resultado;
 }
 
 function validarDatosAccion(accion, datos) {
-  if (accion !== "crear_torneo_catalogo") return true;
+  if (
+    !["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+  ) return true;
 
   const normalizados = normalizarDatosAccion(accion, datos);
   return Boolean(
     normalizados &&
-    normalizados.nombre === datos.nombre &&
-    normalizados.juego === datos.juego
+    JSON.stringify(normalizados) === JSON.stringify(datos)
   );
 }
 
@@ -83,7 +121,7 @@ function reconstruir(eventos, ahora = Date.now()) {
         !ACCIONES_PERMITIDAS.has(propuesta.accion) ||
         !validarDatosAccion(propuesta.accion, propuesta.datos) ||
         (
-          propuesta.accion === "crear_torneo_catalogo" &&
+          ["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(propuesta.accion) &&
           huellaDatos(propuesta.datos) !== propuesta.huellaDatos
         ) ||
         propuesta.estado !== "PENDIENTE" ||
@@ -295,7 +333,9 @@ function crearGestorPropuestasCommandCenter({
       return { ok: false, motivo: "DATOS_INVALIDOS" };
     }
 
-    if (accion === "crear_torneo_catalogo") {
+    if (
+      ["crear_torneo_catalogo", "modificar_torneo_catalogo"].includes(accion)
+    ) {
       const normalizados = normalizarDatosAccion(accion, datos);
       if (!normalizados) {
         return { ok: false, motivo: "DATOS_CATALOGO_INVALIDOS" };

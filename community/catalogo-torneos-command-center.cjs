@@ -41,7 +41,7 @@ function validarCatalogo(datos) {
                 !recibo ||
                 typeof recibo !== "object" ||
                 !/^[a-f0-9]{32}$/.test(recibo.operacionId || "") ||
-                !["CREAR_TORNEO", "CAMBIAR_ESTADO"].includes(recibo.tipo) ||
+                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO"].includes(recibo.tipo) ||
                 !/^[a-f0-9]{64}$/.test(recibo.huellaSolicitud || "") ||
                 !Number.isFinite(recibo.registradoEn) ||
                 !recibo.resultado ||
@@ -96,7 +96,7 @@ function validarCatalogo(datos) {
                 typeof recibo !== "object" ||
                 Array.isArray(recibo) ||
                 !/^[a-f0-9]{32}$/.test(recibo.operacionId || "") ||
-                !["CREAR_TORNEO", "CAMBIAR_ESTADO"].includes(recibo.tipo) ||
+                !["CREAR_TORNEO", "CAMBIAR_ESTADO", "MODIFICAR_TORNEO"].includes(recibo.tipo) ||
                 !/^[a-f0-9]{64}$/.test(recibo.huellaSolicitud || "") ||
                 !Number.isFinite(recibo.registradoEn) ||
                 !recibo.resultado ||
@@ -433,6 +433,149 @@ function crearCatalogoTorneosCommandCenter({
         }, operacion);
     }
 
+    function modificar({
+        id,
+        nombre,
+        juego,
+        identidad,
+        operacionId,
+        huellaEsperada
+    } = {}) {
+        if (
+            typeof id !== "string" ||
+            !/^TOR-[a-f0-9]{32}$/.test(id)
+        ) {
+            return { ok: false, motivo: "ID_TORNEO_INVALIDO" };
+        }
+
+        const cambios = {};
+        if (nombre !== undefined) {
+            if (
+                typeof nombre !== "string" ||
+                !nombre.trim() ||
+                nombre.trim().length > 120
+            ) {
+                return { ok: false, motivo: "NOMBRE_TORNEO_INVALIDO" };
+            }
+            cambios.nombre = nombre.trim();
+        }
+
+        if (juego !== undefined) {
+            if (
+                typeof juego !== "string" ||
+                !juego.trim() ||
+                juego.trim().length > 80
+            ) {
+                return { ok: false, motivo: "JUEGO_TORNEO_INVALIDO" };
+            }
+            cambios.juego = juego.trim();
+        }
+
+        if (Object.keys(cambios).length === 0) {
+            return { ok: false, motivo: "CAMBIOS_TORNEO_VACIOS" };
+        }
+
+        if (
+            operacionId !== undefined &&
+            (typeof operacionId !== "string" ||
+                !/^[a-f0-9]{32}$/.test(operacionId))
+        ) {
+            return { ok: false, motivo: "OPERACION_ID_INVALIDO" };
+        }
+
+        if (
+            operacionId !== undefined &&
+            !/^[a-f0-9]{64}$/.test(huellaEsperada || "")
+        ) {
+            return { ok: false, motivo: "HUELLA_ESPERADA_INVALIDA" };
+        }
+
+        const solicitud = {
+            id,
+            cambios,
+            ...(operacionId !== undefined ? { huellaEsperada } : {})
+        };
+        const operacion = operacionId === undefined ? null : {
+            operacionId,
+            tipo: "MODIFICAR_TORNEO",
+            huellaSolicitud: crypto.createHash("sha256")
+                .update(canonico(solicitud), "utf8")
+                .digest("hex")
+        };
+
+        return transaccion(identidad, datos => {
+            const torneo = datos.torneos.find(t => t.id === id);
+
+            if (!torneo) {
+                return { ok: false, motivo: "TORNEO_NO_EXISTE" };
+            }
+
+            if (torneo.estado !== "BORRADOR") {
+                return {
+                    ok: false,
+                    motivo: "TORNEO_NO_MODIFICABLE",
+                    estadoActual: torneo.estado
+                };
+            }
+
+            if (operacionId !== undefined) {
+                const huellaActual = crypto
+                    .createHash("sha256")
+                    .update(canonico(torneo), "utf8")
+                    .digest("hex");
+
+                if (huellaActual !== huellaEsperada) {
+                    return {
+                        ok: false,
+                        motivo: "ESTADO_TORNEO_CAMBIO"
+                    };
+                }
+            }
+
+            const ahora = reloj();
+            if (!Number.isFinite(ahora)) {
+                throw new Error("RELOJ_NO_VALIDO");
+            }
+
+            Object.assign(torneo, cambios);
+            torneo.actualizadoEn = ahora;
+
+            return {
+                ok: true,
+                modificado: true,
+                torneo: copiar(torneo)
+            };
+        }, operacion);
+    }
+
+    function obtenerHuellaTorneo(id) {
+        try {
+            if (
+                typeof id !== "string" ||
+                !/^TOR-[a-f0-9]{32}$/.test(id)
+            ) {
+                return { disponible: false, motivo: "ID_TORNEO_INVALIDO" };
+            }
+
+            const torneo = leer().torneos.find(t => t.id === id);
+            if (!torneo) {
+                return { disponible: false, motivo: "TORNEO_NO_EXISTE" };
+            }
+
+            const huella = crypto
+                .createHash("sha256")
+                .update(canonico(torneo), "utf8")
+                .digest("hex");
+
+            return { disponible: true, huella };
+        } catch {
+            return {
+                disponible: false,
+                motivo: "TORNEO_NO_VERIFICABLE"
+            };
+        }
+    }
+
     function obtener(id) {
         const torneo = leer().torneos.find(t => t.id === id);
         return torneo ? copiar(torneo) : null;
@@ -467,9 +610,11 @@ function crearCatalogoTorneosCommandCenter({
     return Object.freeze({
         crear,
         cambiarEstado,
+        modificar,
         obtener,
         listar,
         obtenerHuella,
+        obtenerHuellaTorneo,
         obtenerRuta: () => archivo
     });
 }
