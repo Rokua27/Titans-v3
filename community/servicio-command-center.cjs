@@ -1247,6 +1247,71 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             }
         }
 
+        // Listado explícito y de solo lectura del catálogo independiente.
+        // Nunca sustituir esta fuente por los registros globales.
+        const textoNormalizadoCatalogo =
+            normalizarTextoCommandCenter(texto);
+
+        const esSolicitudListadoCatalogoIndependiente =
+            /\b(catalogo independiente|catalogo de torneos independiente)\b/.test(textoNormalizadoCatalogo) &&
+            /\b(listar|lista|listado|mostrar|muestrame|consultar|ver|registrados|torneos)\b/.test(textoNormalizadoCatalogo);
+
+        if (esSolicitudListadoCatalogoIndependiente) {
+            let torneos;
+
+            try {
+                if (
+                    !catalogoTorneos ||
+                    typeof catalogoTorneos.listar !== "function"
+                ) {
+                    throw new Error("CATALOGO_NO_DISPONIBLE");
+                }
+
+                torneos = catalogoTorneos.listar();
+
+                if (!Array.isArray(torneos)) {
+                    throw new Error("LISTADO_CATALOGO_INVALIDO");
+                }
+            } catch (error) {
+                console.error(
+                    "Titans Command Center | Listado independiente no disponible.",
+                    error?.code || error?.message || "ERROR_INTERNO"
+                );
+
+                await sock.sendMessage(from, {
+                    text:
+                        "⚠️ No pude consultar el catálogo independiente. " +
+                        "No utilicé los registros globales como sustituto."
+                });
+
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    consultaCatalogoIndependiente: false,
+                    motivo: "CATALOGO_NO_DISPONIBLE"
+                };
+            }
+
+            const textoListado = torneos.length === 0
+                ? "📚 El catálogo independiente está disponible, pero todavía no contiene torneos."
+                : "📚 TORNEOS DEL CATÁLOGO INDEPENDIENTE\n\n" +
+                    torneos.map((torneo, indice) =>
+                        (indice + 1) + ". " + torneo.nombre +
+                        "\nJuego: " + torneo.juego +
+                        "\nEstado: " + torneo.estado +
+                        "\nID: " + torneo.id
+                    ).join("\n\n");
+
+            await sock.sendMessage(from, { text: textoListado });
+
+            return {
+                atendido: true,
+                autorizado: true,
+                consultaCatalogoIndependiente: true,
+                cantidad: torneos.length
+            };
+        }
+
         const esSolicitudCreacion =
             !esSolicitudCatalogoIndependiente &&
             detectarCreacionTorneo(texto);
