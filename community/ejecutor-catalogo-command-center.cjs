@@ -65,10 +65,13 @@ function crearEjecutorCatalogoCommandCenter({
         const esCreacion = accion === "crear_torneo_catalogo";
         const esModificacion = accion === "modificar_torneo_catalogo";
         const esArchivado = accion === "archivar_torneo_catalogo";
+        const esActivacion = accion === "activar_torneo_catalogo";
+        const esFinalizacion = accion === "finalizar_torneo_catalogo";
+        const esCambioEstado = esActivacion || esFinalizacion;
 
         if (
             !propuestaPrevia ||
-            (!esCreacion && !esModificacion && !esArchivado) ||
+            (!esCreacion && !esModificacion && !esArchivado && !esCambioEstado) ||
             propuestaPrevia.creadaPor !== identidad ||
             !propuestaPrevia.datos
         ) {
@@ -136,7 +139,8 @@ function crearEjecutorCatalogoCommandCenter({
         if (
             (esCreacion && typeof catalogoTorneos.crear !== "function") ||
             (esModificacion && typeof catalogoTorneos.modificar !== "function") ||
-            (esArchivado && typeof catalogoTorneos.archivar !== "function")
+            (esArchivado && typeof catalogoTorneos.archivar !== "function") ||
+            (esCambioEstado && typeof catalogoTorneos.cambiarEstado !== "function")
         ) {
             return {
                 ok: false,
@@ -225,9 +229,17 @@ function crearEjecutorCatalogoCommandCenter({
                     operacionId: inicio.operacionId,
                     huellaEsperada: propuesta.huellaEjecucion
                 });
-            } else {
+            } else if (esArchivado) {
                 resultadoOperacion = catalogoTorneos.archivar({
                     id: propuesta.datos.id,
+                    identidad,
+                    operacionId: inicio.operacionId,
+                    huellaEsperada: propuesta.huellaEjecucion
+                });
+            } else {
+                resultadoOperacion = catalogoTorneos.cambiarEstado({
+                    id: propuesta.datos.id,
+                    estado: esActivacion ? "ACTIVO" : "FINALIZADO",
                     identidad,
                     operacionId: inicio.operacionId,
                     huellaEsperada: propuesta.huellaEjecucion
@@ -242,7 +254,11 @@ function crearEjecutorCatalogoCommandCenter({
                     ? "ERROR_CREANDO_TORNEO_CATALOGO"
                     : esModificacion
                         ? "ERROR_MODIFICANDO_TORNEO_CATALOGO"
-                        : "ERROR_ARCHIVANDO_TORNEO_CATALOGO",
+                        : esArchivado
+                            ? "ERROR_ARCHIVANDO_TORNEO_CATALOGO"
+                            : esActivacion
+                                ? "ERROR_ACTIVANDO_TORNEO_CATALOGO"
+                                : "ERROR_FINALIZANDO_TORNEO_CATALOGO",
                 operacionId: inicio.operacionId
             };
         }
@@ -251,7 +267,7 @@ function crearEjecutorCatalogoCommandCenter({
             resultadoOperacion?.ok !== true ||
             !resultadoOperacion.torneo ||
             typeof resultadoOperacion.torneo.id !== "string" ||
-            ((esModificacion || esArchivado) &&
+            ((esModificacion || esArchivado || esCambioEstado) &&
                 resultadoOperacion.torneo.id !== propuesta.datos.id)
         ) {
             return {
@@ -263,7 +279,11 @@ function crearEjecutorCatalogoCommandCenter({
                         ? "CREACION_CATALOGO_NO_CONFIRMADA"
                         : esModificacion
                             ? "MODIFICACION_CATALOGO_NO_CONFIRMADA"
-                            : "ARCHIVADO_CATALOGO_NO_CONFIRMADO"),
+                            : esArchivado
+                                ? "ARCHIVADO_CATALOGO_NO_CONFIRMADO"
+                                : esActivacion
+                                    ? "ACTIVACION_CATALOGO_NO_CONFIRMADA"
+                                    : "FINALIZACION_CATALOGO_NO_CONFIRMADA"),
                 operacionId: inicio.operacionId
             };
         }
@@ -294,7 +314,9 @@ function crearEjecutorCatalogoCommandCenter({
                 torneo: resultadoOperacion.torneo,
                 creacionDuplicada: esCreacion && duplicada,
                 modificacionDuplicada: esModificacion && duplicada,
-                archivadoDuplicado: esArchivado && duplicada
+                archivadoDuplicado: esArchivado && duplicada,
+                activacionDuplicada: esActivacion && duplicada,
+                finalizacionDuplicada: esFinalizacion && duplicada
             };
         }
 
@@ -309,6 +331,8 @@ function crearEjecutorCatalogoCommandCenter({
             creacionDuplicada: esCreacion && duplicada,
             modificacionDuplicada: esModificacion && duplicada,
             archivadoDuplicado: esArchivado && duplicada,
+            activacionDuplicada: esActivacion && duplicada,
+            finalizacionDuplicada: esFinalizacion && duplicada,
             ejecucionRecuperada: inicio.duplicada === true
         };
     }

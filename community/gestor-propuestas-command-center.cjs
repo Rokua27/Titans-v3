@@ -13,14 +13,15 @@ const ACCIONES_PERMITIDAS = new Set([
   "crear_torneo",
   "crear_torneo_catalogo",
   "modificar_torneo_catalogo",
-  "archivar_torneo_catalogo"
+  "archivar_torneo_catalogo",
+  "activar_torneo_catalogo",
+  "finalizar_torneo_catalogo",
+  "configurar_reglas_inscripcion",
+  "inscribir_equipo",
+  "retirar_inscripcion"
 ]);
 
 function normalizarDatosAccion(accion, datos) {
-  if (
-    !["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
-  ) return datos;
-
   if (
     !datos ||
     typeof datos !== "object" ||
@@ -28,42 +29,142 @@ function normalizarDatosAccion(accion, datos) {
     ![Object.prototype, null].includes(Object.getPrototypeOf(datos))
   ) return null;
 
-  if (accion === "archivar_torneo_catalogo") {
-    const claves = Object.keys(datos).sort();
+  const claves = Object.keys(datos).sort();
+  const idTorneoValido = id =>
+    typeof id === "string" && /^TOR-[a-f0-9]{32}$/.test(id);
+  const textoValido = (valor, max = 120) =>
+    typeof valor === "string" && Boolean(valor.trim()) &&
+    valor.trim().length <= max;
+
+  if (accion === "configurar_reglas_inscripcion") {
+    if (
+      claves.length !== 2 ||
+      claves[0] !== "id" ||
+      claves[1] !== "reglas" ||
+      !idTorneoValido(datos.id)
+    ) return null;
+
+    const reglas = datos.reglas;
+    if (
+      !reglas ||
+      typeof reglas !== "object" ||
+      Array.isArray(reglas) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(reglas)) ||
+      Object.keys(reglas).sort().join(",") !==
+        "inscripcionesAbiertas,maxEquipos,suplentesMaximos,titularesPorEquipo" ||
+      !Number.isInteger(reglas.maxEquipos) ||
+      reglas.maxEquipos < 1 || reglas.maxEquipos > 1000 ||
+      !Number.isInteger(reglas.titularesPorEquipo) ||
+      reglas.titularesPorEquipo < 1 || reglas.titularesPorEquipo > 20 ||
+      !Number.isInteger(reglas.suplentesMaximos) ||
+      reglas.suplentesMaximos < 0 || reglas.suplentesMaximos > 10 ||
+      typeof reglas.inscripcionesAbiertas !== "boolean"
+    ) return null;
+
+    return {
+      id: datos.id,
+      reglas: {
+        maxEquipos: reglas.maxEquipos,
+        titularesPorEquipo: reglas.titularesPorEquipo,
+        suplentesMaximos: reglas.suplentesMaximos,
+        inscripcionesAbiertas: reglas.inscripcionesAbiertas
+      }
+    };
+  }
+
+  if (accion === "inscribir_equipo") {
+    const requeridas = [
+      "capitanId", "equipoId", "nombreEquipo",
+      "suplentes", "titulares", "torneoId"
+    ];
+    if (
+      claves.length !== requeridas.length ||
+      claves.some((clave, i) => clave !== requeridas[i]) ||
+      !idTorneoValido(datos.torneoId) ||
+      !textoValido(datos.equipoId) ||
+      !textoValido(datos.nombreEquipo) ||
+      !textoValido(datos.capitanId) ||
+      !Array.isArray(datos.titulares) ||
+      !Array.isArray(datos.suplentes) ||
+      datos.titulares.length < 1 ||
+      datos.titulares.length > 20 ||
+      datos.suplentes.length > 10 ||
+      !datos.titulares.every(j => textoValido(j)) ||
+      !datos.suplentes.every(j => textoValido(j))
+    ) return null;
+
+    const titulares = datos.titulares.map(j => j.trim());
+    const suplentes = datos.suplentes.map(j => j.trim());
+    const jugadores = [...titulares, ...suplentes];
+    const capitanId = datos.capitanId.trim();
+
+    if (
+      !titulares.includes(capitanId) ||
+      new Set(jugadores).size !== jugadores.length
+    ) return null;
+
+    return {
+      torneoId: datos.torneoId,
+      equipoId: datos.equipoId.trim(),
+      nombreEquipo: datos.nombreEquipo.trim(),
+      capitanId,
+      titulares,
+      suplentes
+    };
+  }
+
+  if (accion === "retirar_inscripcion") {
     if (
       claves.length !== 1 ||
       claves[0] !== "id" ||
       typeof datos.id !== "string" ||
-      !/^TOR-[a-f0-9]{32}$/.test(datos.id)
+      !/^INS-[a-f0-9]{32}$/.test(datos.id)
+    ) return null;
+
+    return { id: datos.id };
+  }
+
+  if (
+    ![
+      "crear_torneo_catalogo",
+      "modificar_torneo_catalogo",
+      "archivar_torneo_catalogo",
+      "activar_torneo_catalogo",
+      "finalizar_torneo_catalogo"
+    ].includes(accion)
+  ) return datos;
+
+  if ([
+    "archivar_torneo_catalogo",
+    "activar_torneo_catalogo",
+    "finalizar_torneo_catalogo"
+  ].includes(accion)) {
+    if (
+      claves.length !== 1 ||
+      claves[0] !== "id" ||
+      !idTorneoValido(datos.id)
     ) return null;
 
     return { id: datos.id };
   }
 
   if (accion === "crear_torneo_catalogo") {
-    const claves = Object.keys(datos).sort();
-    if (claves.length !== 2 || claves[0] !== "juego" || claves[1] !== "nombre") {
-      return null;
-    }
-
     if (
-      typeof datos.nombre !== "string" ||
-      typeof datos.juego !== "string"
+      claves.length !== 2 ||
+      claves[0] !== "juego" ||
+      claves[1] !== "nombre" ||
+      !textoValido(datos.nombre, 120) ||
+      !textoValido(datos.juego, 80)
     ) return null;
 
-    const nombre = datos.nombre.trim();
-    const juego = datos.juego.trim();
-
-    if (!nombre || nombre.length > 120 || !juego || juego.length > 80) {
-      return null;
-    }
-
-    return { nombre, juego };
+    return {
+      nombre: datos.nombre.trim(),
+      juego: datos.juego.trim()
+    };
   }
 
-  const claves = Object.keys(datos).sort();
   if (
-    !/^TOR-[a-f0-9]{32}$/.test(datos.id || "") ||
+    !idTorneoValido(datos.id) ||
     claves.length < 2 ||
     claves.length > 3 ||
     !claves.includes("id") ||
@@ -73,31 +174,20 @@ function normalizarDatosAccion(accion, datos) {
   const resultado = { id: datos.id };
 
   if (Object.hasOwn(datos, "nombre")) {
-    if (
-      typeof datos.nombre !== "string" ||
-      !datos.nombre.trim() ||
-      datos.nombre.trim().length > 120
-    ) return null;
+    if (!textoValido(datos.nombre, 120)) return null;
     resultado.nombre = datos.nombre.trim();
   }
 
   if (Object.hasOwn(datos, "juego")) {
-    if (
-      typeof datos.juego !== "string" ||
-      !datos.juego.trim() ||
-      datos.juego.trim().length > 80
-    ) return null;
+    if (!textoValido(datos.juego, 80)) return null;
     resultado.juego = datos.juego.trim();
   }
 
-  if (Object.keys(resultado).length < 2) return null;
-  return resultado;
+  return Object.keys(resultado).length >= 2 ? resultado : null;
 }
 
 function validarDatosAccion(accion, datos) {
-  if (
-    !["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
-  ) return true;
+  if (accion === "crear_torneo") return true;
 
   const normalizados = normalizarDatosAccion(accion, datos);
   return Boolean(
@@ -134,7 +224,12 @@ function reconstruir(eventos, ahora = Date.now()) {
         !ACCIONES_PERMITIDAS.has(propuesta.accion) ||
         !validarDatosAccion(propuesta.accion, propuesta.datos) ||
         (
-          ["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(propuesta.accion) &&
+          [
+            "crear_torneo_catalogo", "modificar_torneo_catalogo",
+            "archivar_torneo_catalogo", "activar_torneo_catalogo",
+            "finalizar_torneo_catalogo", "configurar_reglas_inscripcion",
+            "inscribir_equipo", "retirar_inscripcion"
+          ].includes(propuesta.accion) &&
           huellaDatos(propuesta.datos) !== propuesta.huellaDatos
         ) ||
         propuesta.estado !== "PENDIENTE" ||
@@ -347,7 +442,12 @@ function crearGestorPropuestasCommandCenter({
     }
 
     if (
-      ["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accion)
+      [
+        "crear_torneo_catalogo", "modificar_torneo_catalogo",
+        "archivar_torneo_catalogo", "activar_torneo_catalogo",
+        "finalizar_torneo_catalogo", "configurar_reglas_inscripcion",
+        "inscribir_equipo", "retirar_inscripcion"
+      ].includes(accion)
     ) {
       const normalizados = normalizarDatosAccion(accion, datos);
       if (!normalizados) {

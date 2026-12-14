@@ -238,6 +238,11 @@ function detectarTipoSolicitudCatalogoIndependiente(texto) {
     if (/\bcrear\s+torneo\s+independiente\b/.test(t)) return "crear";
     if (/\bmodificar\s+torneo\s+independiente\b/.test(t)) return "modificar";
     if (/\barchivar\s+torneo\s+independiente\b/.test(t)) return "archivar";
+    if (/\bactivar\s+torneo\s+independiente\b/.test(t)) return "activar";
+    if (/\bfinalizar\s+torneo\s+independiente\b/.test(t)) return "finalizar";
+    if (/\bconfigurar\s+reglas\s+inscripcion\s+independiente\b/.test(t)) return "reglas";
+    if (/\binscribir\s+equipo\s+independiente\b/.test(t)) return "inscribir";
+    if (/\bretirar\s+inscripcion\s+independiente\b/.test(t)) return "retirar";
 
     return null;
 }
@@ -258,6 +263,75 @@ function extraerDatosCatalogoIndependiente(texto) {
     if (nombre && nombre[1]) datos.nombre = nombre[1].trim();
     if (juego && juego[1]) datos.juego = juego[1].trim();
     if (id && id[1]) datos.id = id[1].trim();
+
+    return datos;
+}
+
+
+function extraerDatosInscripcionIndependiente(texto, tipo) {
+    const campo = nombre => {
+        const expresion = new RegExp(
+            "(?:^|[;\\n])\\s*" + nombre + "\\s*[:=]\\s*([^;\\n]+)",
+            "i"
+        );
+        const match = texto.match(expresion);
+        return match?.[1]?.trim();
+    };
+
+    const datos = {};
+
+    if (tipo === "reglas") {
+        const id = campo("id");
+        const maxEquipos = campo("max\\s*equipos");
+        const titulares = campo("titulares");
+        const suplentes = campo("suplentes\\s*maximos");
+        const abiertas = campo("inscripciones\\s*abiertas");
+        const abiertasValida = /^(si|sí|no|true|false|1|0)$/i.test(abiertas || "");
+
+        if (id !== undefined) datos.id = id;
+        if (
+            maxEquipos !== undefined &&
+            titulares !== undefined &&
+            suplentes !== undefined &&
+            abiertas !== undefined &&
+            abiertasValida
+        ) {
+            datos.reglas = {
+                maxEquipos: Number(maxEquipos),
+                titularesPorEquipo: Number(titulares),
+                suplentesMaximos: Number(suplentes),
+                inscripcionesAbiertas: /^(si|sí|true|1)$/i.test(abiertas)
+            };
+        }
+        return datos;
+    }
+
+    if (tipo === "retirar") {
+        const id = campo("id");
+        if (id !== undefined) datos.id = id;
+        return datos;
+    }
+
+    const torneoId = campo("torneo\\s*id");
+    const equipoId = campo("equipo\\s*id");
+    const nombreEquipo = campo("nombre\\s*equipo");
+    const capitanId = campo("capitan");
+    const titulares = campo("titulares");
+    const suplentes = campo("suplentes");
+
+    if (torneoId !== undefined) datos.torneoId = torneoId;
+    if (equipoId !== undefined) datos.equipoId = equipoId;
+    if (nombreEquipo !== undefined) datos.nombreEquipo = nombreEquipo;
+    if (capitanId !== undefined) datos.capitanId = capitanId;
+
+    if (titulares !== undefined) {
+        datos.titulares = titulares.split(",").map(x => x.trim()).filter(Boolean);
+    }
+    if (suplentes !== undefined) {
+        datos.suplentes = suplentes.split(",").map(x => x.trim()).filter(Boolean);
+    } else {
+        datos.suplentes = [];
+    }
 
     return datos;
 }
@@ -360,6 +434,19 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             operacionesDeEscrituraHabilitadas: escriturasCatalogoHabilitadas
         });
 
+    // Ejecutor independiente para reglas e inscripciones.
+    // Reutiliza los interruptores del catálogo; ambos siguen apagados por defecto.
+    const crearEjecutorInscripcionesCommandCenter =
+        require("./ejecutor-inscripciones-command-center.cjs")
+            .crearEjecutorInscripcionesCommandCenter;
+
+    const ejecutorInscripcionesCommandCenter =
+        dependencias.ejecutorInscripcionesCommandCenter ||
+        crearEjecutorInscripcionesCommandCenter({
+            ejecucionAdministrativaHabilitada: ejecucionCatalogoHabilitada,
+            operacionesDeEscrituraHabilitadas: escriturasCatalogoHabilitadas
+        });
+
     // Raíz persistente común del Command Center.
     // Cada módulo conserva su propio archivo y mecanismo de bloqueo.
     const directorioCommandCenter =
@@ -394,7 +481,8 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 inscripcionesTorneos = require("./inscripciones-torneos-command-center.cjs")
                     .crearInscripcionesTorneosCommandCenter({
                         directorio: directorioCommandCenter,
-                        ownerLid: PROPIETARIO_LID
+                        ownerLid: PROPIETARIO_LID,
+                        catalogoTorneos
                     });
             }
         } catch (error) {
@@ -459,6 +547,77 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
                                 return catalogoTorneos.obtenerHuellaTorneo(
                                     propuesta.datos.id
+                                );
+                            },
+                            activar_torneo_catalogo: async propuesta => {
+                                if (
+                                    !catalogoTorneos ||
+                                    typeof catalogoTorneos.obtenerHuellaTorneo !== "function" ||
+                                    !propuesta?.datos?.id
+                                ) {
+                                    return null;
+                                }
+                                return catalogoTorneos.obtenerHuellaTorneo(propuesta.datos.id);
+                            },
+                            finalizar_torneo_catalogo: async propuesta => {
+                                if (
+                                    !catalogoTorneos ||
+                                    typeof catalogoTorneos.obtenerHuellaTorneo !== "function" ||
+                                    !propuesta?.datos?.id
+                                ) {
+                                    return null;
+                                }
+                                return catalogoTorneos.obtenerHuellaTorneo(propuesta.datos.id);
+                            },
+                            configurar_reglas_inscripcion: async propuesta => {
+                                if (
+                                    !catalogoTorneos ||
+                                    typeof catalogoTorneos.obtenerHuellaTorneo !== "function" ||
+                                    !propuesta?.datos?.id
+                                ) {
+                                    return null;
+                                }
+
+                                return catalogoTorneos.obtenerHuellaTorneo(
+                                    propuesta.datos.id
+                                );
+                            },
+                            inscribir_equipo: async propuesta => {
+                                if (
+                                    !inscripcionesTorneos ||
+                                    typeof inscripcionesTorneos.obtenerHuellaTorneo !== "function" ||
+                                    !propuesta?.datos?.torneoId
+                                ) {
+                                    return null;
+                                }
+
+                                return inscripcionesTorneos.obtenerHuellaTorneo(
+                                    propuesta.datos.torneoId
+                                );
+                            },
+                            retirar_inscripcion: async propuesta => {
+                                if (
+                                    !inscripcionesTorneos ||
+                                    typeof inscripcionesTorneos.obtener !== "function" ||
+                                    typeof inscripcionesTorneos.obtenerHuellaTorneo !== "function" ||
+                                    !propuesta?.datos?.id
+                                ) {
+                                    return null;
+                                }
+
+                                const inscripcion = inscripcionesTorneos.obtener(
+                                    propuesta.datos.id
+                                );
+
+                                if (
+                                    !inscripcion ||
+                                    typeof inscripcion.torneoId !== "string"
+                                ) {
+                                    return null;
+                                }
+
+                                return inscripcionesTorneos.obtenerHuellaTorneo(
+                                    inscripcion.torneoId
                                 );
                             }
                         }
@@ -839,6 +998,149 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
             };
         }
 
+
+        // Recuperación exclusiva de operaciones de inscripción.
+        // Reutiliza la propuesta y el operacionId originales.
+        const comandoRecuperacionInscripcion = texto.trim().match(
+            /^RECUPERAR INSCRIPCION (CC-\d{8}-[A-F0-9]{8})$/
+        );
+
+        if (comandoRecuperacionInscripcion) {
+            const [, id] = comandoRecuperacionInscripcion;
+            let propuesta = null;
+
+            if (
+                !gestorPropuestas ||
+                typeof gestorPropuestas.obtener !== "function" ||
+                !catalogoTorneos ||
+                !inscripcionesTorneos ||
+                !ejecutorInscripcionesCommandCenter ||
+                typeof ejecutorInscripcionesCommandCenter.estaHabilitado !== "function" ||
+                typeof ejecutorInscripcionesCommandCenter.ejecutar !== "function"
+            ) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La recuperación de inscripciones no está disponible. No se realizó ninguna escritura."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    recuperacionInscripcion: false,
+                    motivo: "COMPONENTES_NO_DISPONIBLES"
+                };
+            }
+
+            try {
+                propuesta = gestorPropuestas.obtener(id);
+            } catch {
+                propuesta = null;
+            }
+
+            const accionesInscripcion = [
+                "configurar_reglas_inscripcion",
+                "inscribir_equipo",
+                "retirar_inscripcion"
+            ];
+
+            if (!propuesta || !accionesInscripcion.includes(propuesta.accion)) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La propuesta no existe o no pertenece a las operaciones de inscripción. No se realizó ninguna acción."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    recuperacionInscripcion: false,
+                    motivo: "PROPUESTA_INSCRIPCION_NO_VALIDA"
+                };
+            }
+
+            if (propuesta.creadaPor !== identidad) {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La identidad creadora no coincide. Recuperación bloqueada."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    recuperacionInscripcion: false,
+                    motivo: "IDENTIDAD_CREADORA_NO_COINCIDE"
+                };
+            }
+
+            if (propuesta.estado !== "EJECUCION_PENDIENTE") {
+                await sock.sendMessage(from, {
+                    text: "⚠️ La propuesta no está pendiente de ejecución. Estado actual: " +
+                        (propuesta.estado || "DESCONOCIDO") +
+                        ". No se modificó la inscripción ni la auditoría."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    recuperacionInscripcion: false,
+                    motivo: "ESTADO_NO_RECUPERABLE"
+                };
+            }
+
+            if (!ejecutorInscripcionesCommandCenter.estaHabilitado()) {
+                await sock.sendMessage(from, {
+                    text: "🔒 La recuperación de inscripciones está desactivada. La operación permanece pendiente."
+                });
+                return {
+                    atendido: true,
+                    autorizado: true,
+                    recuperacionInscripcion: false,
+                    motivo: "EJECUCION_INSCRIPCIONES_BLOQUEADA"
+                };
+            }
+
+            let recuperacion;
+            try {
+                recuperacion = await ejecutorInscripcionesCommandCenter.ejecutar({
+                    id,
+                    identidad,
+                    gestorPropuestas,
+                    catalogoTorneos,
+                    inscripcionesTorneos
+                });
+            } catch (error) {
+                console.error(
+                    "Titans Command Center | Error recuperando inscripción.",
+                    error?.code || error?.message || "ERROR_INTERNO"
+                );
+                recuperacion = {
+                    ok: false,
+                    ejecutado: false,
+                    pendiente: true,
+                    motivo: "ERROR_INTERNO_RECUPERACION"
+                };
+            }
+
+            let textoRecuperacion;
+            if (recuperacion?.ok === true && recuperacion.auditoriaCompleta === true) {
+                textoRecuperacion =
+                    "✅ Recuperación de inscripción completada. La operación original quedó registrada en auditoría. No se inició una operación nueva.";
+            } else if (
+                recuperacion?.ejecutado === true &&
+                recuperacion?.auditoriaCompleta !== true
+            ) {
+                textoRecuperacion =
+                    "⚠️ La operación ya se realizó, pero el cierre de auditoría sigue pendiente. Conserva el mismo identificador para una nueva recuperación controlada.";
+            } else {
+                textoRecuperacion =
+                    "⏳ La recuperación no se completó. La operación permanece pendiente. Motivo: " +
+                    (recuperacion?.motivo || "ERROR_NO_ESPECIFICADO") + ".";
+            }
+
+            await sock.sendMessage(from, { text: textoRecuperacion });
+            return {
+                atendido: true,
+                autorizado: true,
+                recuperacionInscripcion: true,
+                ejecucionAdministrativa: recuperacion?.ejecutado === true,
+                ok: recuperacion?.ok === true,
+                auditoriaCompleta: recuperacion?.auditoriaCompleta === true,
+                motivo: recuperacion?.motivo || null
+            };
+        }
+
         // Recuperación exclusiva del catálogo independiente.
         // Reutiliza el operacionId original; nunca consulta el torneo global.
         const comandoRecuperacionCatalogo = texto.trim().match(
@@ -871,7 +1173,13 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
             if (
                 !propuesta ||
-                !["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(propuesta.accion)
+                ![
+                    "crear_torneo_catalogo",
+                    "modificar_torneo_catalogo",
+                    "archivar_torneo_catalogo",
+                    "activar_torneo_catalogo",
+                    "finalizar_torneo_catalogo"
+                ].includes(propuesta.accion)
             ) {
                 await sock.sendMessage(from, {
                     text: "⚠️ La propuesta no existe o no pertenece al catálogo independiente. No se realizó ninguna acción."
@@ -923,9 +1231,13 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 textoRecuperacion = "✅ Recuperación completada. La operación original quedó registrada en auditoría. " +
                     (propuesta.accion === "archivar_torneo_catalogo"
                         ? "Torneo archivado: "
-                        : propuesta.accion === "modificar_torneo_catalogo"
-                            ? "Torneo modificado: "
-                            : "Torneo creado: ") +
+                        : propuesta.accion === "activar_torneo_catalogo"
+                            ? "Torneo activado: "
+                            : propuesta.accion === "finalizar_torneo_catalogo"
+                                ? "Torneo finalizado: "
+                                : propuesta.accion === "modificar_torneo_catalogo"
+                                    ? "Torneo modificado: "
+                                    : "Torneo creado: ") +
                     (recuperacion.torneo?.nombre || recuperacion.torneo?.id || "operación confirmada") +
                     ". No se inició una operación nueva.";
             } else if (recuperacion?.ejecutado === true && recuperacion?.auditoriaCompleta !== true) {
@@ -1173,7 +1485,13 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 if (
                     resultado?.ok === true &&
                     resultado.estado === "APROBADA" &&
-                    ["crear_torneo_catalogo", "modificar_torneo_catalogo", "archivar_torneo_catalogo"].includes(accionAprobada) &&
+                    [
+                        "crear_torneo_catalogo",
+                        "modificar_torneo_catalogo",
+                        "archivar_torneo_catalogo",
+                        "activar_torneo_catalogo",
+                        "finalizar_torneo_catalogo"
+                    ].includes(accionAprobada) &&
                     ejecutorCatalogoCommandCenter.estaHabilitado()
                 ) {
                     ejecucion = await ejecutorCatalogoCommandCenter.ejecutar({
@@ -1181,6 +1499,26 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                         identidad,
                         gestorPropuestas,
                         catalogoTorneos
+                    });
+                }
+
+                // Las operaciones de inscripción usan su ejecutor aislado.
+                if (
+                    resultado?.ok === true &&
+                    resultado.estado === "APROBADA" &&
+                    [
+                        "configurar_reglas_inscripcion",
+                        "inscribir_equipo",
+                        "retirar_inscripcion"
+                    ].includes(accionAprobada) &&
+                    ejecutorInscripcionesCommandCenter.estaHabilitado()
+                ) {
+                    ejecucion = await ejecutorInscripcionesCommandCenter.ejecutar({
+                        id,
+                        identidad,
+                        gestorPropuestas,
+                        catalogoTorneos,
+                        inscripcionesTorneos
                     });
                 }
             } else {
@@ -1361,9 +1699,10 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
         const esSolicitudCreacion =
             !esSolicitudCatalogoIndependiente &&
             detectarCreacionTorneo(texto);
-        const tipoConsulta = esSolicitudCreacion
-            ? null
-            : detectarConsultaTorneo(texto);
+        const tipoConsulta =
+            esSolicitudCreacion || esSolicitudCatalogoIndependiente
+                ? null
+                : detectarConsultaTorneo(texto);
         if (tipoConsulta) {
             try {
                 contextoOperativo.consultaTorneo =
@@ -1382,9 +1721,138 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
         if (esSolicitudCatalogoIndependiente) {
             const tipoSolicitud = detectarTipoSolicitudCatalogoIndependiente(texto);
-            const datos = extraerDatosCatalogoIndependiente(texto);
+            const datos = ["reglas", "inscribir", "retirar"].includes(tipoSolicitud)
+                ? extraerDatosInscripcionIndependiente(texto, tipoSolicitud)
+                : extraerDatosCatalogoIndependiente(texto);
+
+            if (["reglas", "inscribir", "retirar"].includes(tipoSolicitud)) {
+                const accion = {
+                    reglas: "configurar_reglas_inscripcion",
+                    inscribir: "inscribir_equipo",
+                    retirar: "retirar_inscripcion"
+                }[tipoSolicitud];
+
+                const requeridos = tipoSolicitud === "reglas"
+                    ? ["id", "reglas"]
+                    : tipoSolicitud === "inscribir"
+                        ? ["torneoId", "equipoId", "nombreEquipo", "capitanId", "titulares", "suplentes"]
+                        : ["id"];
+
+                const faltantes = requeridos.filter(campo =>
+                    datos[campo] === undefined || datos[campo] === null ||
+                    datos[campo] === ""
+                );
+
+                if (faltantes.length) {
+                    await sock.sendMessage(from, {
+                        text: "⚠️ Faltan datos obligatorios: " +
+                            faltantes.join(", ") +
+                            ". No se creó ninguna propuesta."
+                    });
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: false,
+                        motivo: "DATOS_INCOMPLETOS"
+                    };
+                }
+
+                try {
+                    let resultadoHuella;
+
+                    if (tipoSolicitud === "reglas") {
+                        const torneo = catalogoTorneos?.obtener(datos.id);
+                        if (!torneo || torneo.estado !== "BORRADOR") {
+                            throw new Error(torneo ? "ESTADO_NO_CONFIGURABLE" : "TORNEO_NO_EXISTE");
+                        }
+                        resultadoHuella =
+                            await catalogoTorneos.obtenerHuellaTorneo(datos.id);
+                    } else if (tipoSolicitud === "inscribir") {
+                        const torneo = catalogoTorneos?.obtener(datos.torneoId);
+                        if (!torneo || torneo.estado !== "ACTIVO") {
+                            throw new Error(torneo ? "TORNEO_NO_ACTIVO" : "TORNEO_NO_EXISTE");
+                        }
+
+                        const reglas = torneo.reglasInscripcion;
+                        if (!reglas || reglas.inscripcionesAbiertas !== true) {
+                            throw new Error("INSCRIPCIONES_NO_ABIERTAS");
+                        }
+                        if (
+                            datos.titulares.length !== reglas.titularesPorEquipo ||
+                            datos.suplentes.length > reglas.suplentesMaximos
+                        ) {
+                            throw new Error("PLANTILLA_NO_CUMPLE_REGLAS");
+                        }
+
+                        resultadoHuella =
+                            await inscripcionesTorneos.obtenerHuellaTorneo(datos.torneoId);
+                    } else {
+                        const registro = inscripcionesTorneos?.obtener(datos.id);
+                        if (!registro || registro.estado !== "INSCRITO") {
+                            throw new Error(registro ? "INSCRIPCION_NO_ACTIVA" : "INSCRIPCION_NO_EXISTE");
+                        }
+
+                        resultadoHuella =
+                            await inscripcionesTorneos.obtenerHuellaTorneo(registro.torneoId);
+                    }
+
+                    const huellaEstado = resultadoHuella?.disponible === true
+                        ? resultadoHuella.huella
+                        : null;
+
+                    if (
+                        typeof huellaEstado !== "string" ||
+                        !/^[a-f0-9]{64}$/i.test(huellaEstado)
+                    ) {
+                        throw new Error("HUELLA_ESTADO_NO_VERIFICABLE");
+                    }
+
+                    const creada = gestorPropuestas.crear({
+                        accion,
+                        datos,
+                        huellaEstado,
+                        identidad
+                    });
+
+                    if (!creada?.ok) {
+                        throw new Error(creada?.motivo || "ERROR_AUDITORIA");
+                    }
+
+                    await sock.sendMessage(from, {
+                        text: "⚠️ PROPUESTA DE INSCRIPCIONES REGISTRADA\n\n" +
+                            "Acción: " + accion + "\n" +
+                            "Datos: " + JSON.stringify(datos) + "\n\n" +
+                            creada.textoConfirmacion +
+                            "\n\n🔒 La aprobación no ejecuta la operación. " +
+                            "No se modificó el catálogo ni las inscripciones."
+                    });
+
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: true,
+                        propuestaId: creada.propuesta.id,
+                        accion,
+                        ejecucionAdministrativa: false
+                    };
+                } catch (error) {
+                    const motivo = error?.message || "ERROR_INTERNO";
+                    await sock.sendMessage(from, {
+                        text: "⚠️ Propuesta bloqueada: " + motivo +
+                            ". No se modificó ningún dato."
+                    });
+                    return {
+                        atendido: true,
+                        autorizado: true,
+                        propuestaTorneo: false,
+                        motivo
+                    };
+                }
+            }
+
+
             const camposFaltantes = (
-                tipoSolicitud === "modificar" || tipoSolicitud === "archivar"
+                ["modificar", "archivar", "activar", "finalizar"].includes(tipoSolicitud)
                     ? ["id"]
                     : ["nombre", "juego"]
             ).filter(campo => !datos[campo]);
@@ -1415,7 +1883,7 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
 
             if (
                 !catalogoTorneos ||
-                (tipoSolicitud === "modificar" || tipoSolicitud === "archivar"
+                (["modificar", "archivar", "activar", "finalizar"].includes(tipoSolicitud)
                     ? typeof catalogoTorneos.obtenerHuellaTorneo !== "function" ||
                       typeof catalogoTorneos.obtener !== "function"
                     : typeof catalogoTorneos.obtenerHuella !== "function") ||
@@ -1523,7 +1991,57 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                     }
                 }
 
-                const resultadoHuella = (tipoSolicitud === "modificar" || tipoSolicitud === "archivar")
+                if (tipoSolicitud === "activar" || tipoSolicitud === "finalizar") {
+                    if (!/^TOR-[a-f0-9]{32}$/.test(datos.id || "")) {
+                        await sock.sendMessage(from, {
+                            text: "⚠️ El ID del torneo no tiene un formato válido. No se registró ninguna propuesta."
+                        });
+                        return {
+                            atendido: true,
+                            autorizado: true,
+                            propuestaTorneo: false,
+                            motivo: "ID_TORNEO_INVALIDO"
+                        };
+                    }
+
+                    const torneoActual = catalogoTorneos.obtener(datos.id);
+
+                    if (!torneoActual) {
+                        await sock.sendMessage(from, {
+                            text: "⚠️ No existe un torneo con ese ID. No se registró ninguna propuesta."
+                        });
+                        return {
+                            atendido: true,
+                            autorizado: true,
+                            propuestaTorneo: false,
+                            motivo: "TORNEO_NO_EXISTE"
+                        };
+                    }
+
+                    const estadoEsperado = tipoSolicitud === "activar"
+                        ? "BORRADOR"
+                        : "ACTIVO";
+
+                    if (torneoActual.estado !== estadoEsperado) {
+                        await sock.sendMessage(from, {
+                            text: tipoSolicitud === "activar"
+                                ? "⚠️ Solo se puede activar un torneo en estado BORRADOR."
+                                : "⚠️ Solo se puede finalizar un torneo en estado ACTIVO."
+                        });
+                        return {
+                            atendido: true,
+                            autorizado: true,
+                            propuestaTorneo: false,
+                            motivo: tipoSolicitud === "activar"
+                                ? "ESTADO_NO_ACTIVABLE"
+                                : "ESTADO_NO_FINALIZABLE"
+                        };
+                    }
+                }
+
+                const resultadoHuella = (
+                    ["modificar", "archivar", "activar", "finalizar"].includes(tipoSolicitud)
+                )
                     ? await catalogoTorneos.obtenerHuellaTorneo(datos.id)
                     : await catalogoTorneos.obtenerHuella();
 
@@ -1553,9 +2071,13 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                 const creada = gestorPropuestas.crear({
                     accion: tipoSolicitud === "archivar"
                         ? "archivar_torneo_catalogo"
-                        : tipoSolicitud === "modificar"
-                            ? "modificar_torneo_catalogo"
-                            : "crear_torneo_catalogo",
+                        : tipoSolicitud === "activar"
+                            ? "activar_torneo_catalogo"
+                            : tipoSolicitud === "finalizar"
+                                ? "finalizar_torneo_catalogo"
+                                : tipoSolicitud === "modificar"
+                                    ? "modificar_torneo_catalogo"
+                                    : "crear_torneo_catalogo",
                     datos,
                     huellaEstado,
                     identidad
@@ -1600,9 +2122,13 @@ function crearServicioCommandCenter({ dependencias = {} } = {}) {
                     propuestaId: creada.propuesta.id,
                     accion: tipoSolicitud === "archivar"
                         ? "archivar_torneo_catalogo"
-                        : tipoSolicitud === "modificar"
-                            ? "modificar_torneo_catalogo"
-                            : "crear_torneo_catalogo",
+                        : tipoSolicitud === "activar"
+                            ? "activar_torneo_catalogo"
+                            : tipoSolicitud === "finalizar"
+                                ? "finalizar_torneo_catalogo"
+                                : tipoSolicitud === "modificar"
+                                    ? "modificar_torneo_catalogo"
+                                    : "crear_torneo_catalogo",
                     ejecucionAdministrativa: false
                 };
             } catch (error) {
